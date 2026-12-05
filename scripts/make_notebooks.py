@@ -700,8 +700,8 @@ seg_results = distill_lesion(cfg)
     code("""
 import random, numpy as np, pandas as pd, torch
 from agricl.edge import OnnxModel
-from agricl.edge_eval import (choose_precision, classifier_inputs, classifier_top1, file_mb, latency_ms,
-                              lesion_inputs, lesion_scores, quantize_int8)
+from agricl.edge_eval import (classifier_inputs, classifier_top1, file_mb, latency_ms, lesion_inputs,
+                              lesion_scores, quantize_int8, rebuild_bundle)
 from agricl.edge_train import export_onnx, splits
 from agricl.models.classifier import build_classifier
 from agricl.models.linknet import LinkNet18
@@ -741,18 +741,13 @@ table.to_csv(f'{OUT}/edge_benchmark.csv', index=False)
 print(f'Colab CPU cores: {os.cpu_count()} (a Raspberry Pi 4 has 4)')
 
 # bundle: INT8 only where it loses at most 2 points; the other file goes to edge_unused/
-prec = choose_precision(rows, max_drop=0.02)
-print('bundle precision:', prec)
-os.makedirs(f'{OUT}/edge_unused', exist_ok=True)
-for task, p in prec.items():
-    other = 'fp32' if p == 'int8' else 'int8'
-    shutil.move(f'{EDGE}/{task}_{other}.onnx', f'{OUT}/edge_unused/{task}_{other}.onnx')
 shutil.copy(f'{OUT}/classifier/classes.json', f'{EDGE}/classes.json')
 shutil.copy(f'{OUT}/classifier/calibration.json', f'{EDGE}/calibration.json')
-json.dump({'lesion': {'onnx': f"lesion_{prec['lesion']}.onnx", 'img_size': IMG_SIZE},
-           'classifier': {'onnx': f"classifier_{prec['classifier']}.onnx", 'img_size': 224,
+json.dump({'lesion': {'onnx': 'lesion_fp32.onnx', 'img_size': IMG_SIZE},
+           'classifier': {'onnx': 'classifier_fp32.onnx', 'img_size': 224,
                           'classes': 'classes.json', 'calibration': 'calibration.json'}},
           open(f'{EDGE}/edge_bundle.json', 'w'), indent=2)
+print('bundle precision:', rebuild_bundle(OUT, max_drop=0.02))
 table
 """),
     md("""
@@ -786,6 +781,53 @@ print(f"{DRIVE}/agricl_edge_bundle.zip", os.path.getsize(f'{DRIVE}/agricl_edge_b
 3. `pip install -r requirements-edge.txt`
 4. `python scripts/edge_benchmark.py --bundle models/edge_bundle --images <folder of leaf photos>`
 5. Or start the app: `streamlit run app/streamlit_app.py` and set the bundle folder to `models/edge_bundle`.
+"""),
+])
+
+# ------------------------------------------------- 06b: fix an existing edge bundle
+write("06b_fix_edge_bundle.ipynb", [
+    md("""
+# AgriCL-Net, step 6b: fix the edge bundle without retraining
+
+Edge bundles made before the precision was chosen per model use **INT8 for both** models, but the INT8 MobileNetV3
+classifier loses 12.7 top-1 points (75.7% -> 63.0%). This notebook re-reads notebook 06's benchmark, keeps INT8
+only where it loses at most 2 points (in our run: the lesion model), points `edge_bundle.json` at the full-precision
+classifier and writes a new `agricl_edge_bundle.zip`. Nothing is retrained; a CPU runtime is enough (about 5 minutes).
+
+**Kaggle input** (*File > Add input > Your Work*): the output of **notebook 06**. On Colab the run is read from Drive.
+"""),
+    md("## Settings"),
+    code("""
+EDGE_RUN = 'edge_continual'   # notebook 06 run
+MAX_DROP = 0.02               # largest accuracy loss accepted for INT8
+SKIP_FILES = ('*.pt', '*.pth', '*.zip', '*.npz')   # copy the ONNX files, not the training weights
+"""),
+    *BASE_SETUP[2:4],
+    md("## Rebuild the bundle and check that it runs"),
+    code("""
+import json, numpy as np
+from PIL import Image
+from agricl.edge import EdgePredictor
+from agricl.edge_eval import rebuild_bundle
+
+OUT = f'{DRIVE}/runs/{EDGE_RUN}'
+print('benchmark:\\n' + open(f'{OUT}/edge_benchmark.csv').read())
+print('bundle precision:', rebuild_bundle(OUT, max_drop=MAX_DROP))
+print(open(f'{OUT}/edge_bundle/edge_bundle.json').read())
+
+p = EdgePredictor(f'{OUT}/edge_bundle')   # loads the chosen ONNX files
+img = Image.fromarray(np.random.default_rng(0).integers(0, 255, (480, 640, 3), dtype=np.uint8))
+d = p.diagnose(img)
+print('test photo (random pixels):', d.decision.status, '|', f"{sum(d.timings.values()) * 1000:.0f} ms")
+
+shutil.make_archive(f'{DRIVE}/agricl_edge_bundle', 'zip', f'{OUT}/edge_bundle')
+print(f"{DRIVE}/agricl_edge_bundle.zip", os.path.getsize(f'{DRIVE}/agricl_edge_bundle.zip') // 2**20, 'MB')
+!ls -la "{OUT}/edge_bundle"
+"""),
+    md("""
+## Next
+Download `agricl-net/agricl_edge_bundle.zip` from the *Output* tab and unzip it next to the app; run the app with
+the edge models (see the README).
 """),
 ])
 

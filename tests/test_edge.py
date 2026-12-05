@@ -109,3 +109,30 @@ def test_choose_precision_keeps_fp32_when_int8_hurts():
     assert choose_precision(rows) == {"classifier": "fp32", "lesion": "int8"}
     assert choose_precision(rows, max_drop=0.2) == {"classifier": "int8", "lesion": "int8"}
     assert choose_precision(rows[:1]) == {"classifier": "fp32"}
+
+
+def test_rebuild_bundle_switches_old_int8_bundle(tmp_path):
+    from agricl.edge_eval import rebuild_bundle
+
+    bundle = tmp_path / "edge_bundle"
+    bundle.mkdir()
+    for name in ("classifier_fp32", "classifier_int8", "lesion_fp32", "lesion_int8"):
+        (bundle / f"{name}.onnx").write_bytes(b"x")
+    (bundle / "edge_bundle.json").write_text(json.dumps({  # old bundle: INT8 for both
+        "lesion": {"onnx": "lesion_int8.onnx", "img_size": 352},
+        "classifier": {"onnx": "classifier_int8.onnx", "img_size": 224, "classes": "classes.json"}}))
+    (tmp_path / "edge_benchmark.csv").write_text(
+        "model,precision,size_mb,ms_1_thread,ms_all_threads,accuracy,metric\n"
+        "classifier,fp32,16.6,7.2,4.4,0.7567,top-1\nclassifier,int8,4.6,11.3,7.4,0.63,top-1\n"
+        "lesion,fp32,44.0,132,135,0.6858,mean Dice\nlesion,int8,11.1,107,67,0.678,mean Dice\n", encoding="utf-8")
+
+    assert rebuild_bundle(tmp_path) == {"classifier": "fp32", "lesion": "int8"}
+    cfg = json.loads((bundle / "edge_bundle.json").read_text())
+    assert cfg["classifier"] == {"onnx": "classifier_fp32.onnx", "img_size": 224, "classes": "classes.json"}
+    assert cfg["lesion"]["onnx"] == "lesion_int8.onnx"
+    assert sorted(p.name for p in bundle.glob("*.onnx")) == ["classifier_fp32.onnx", "lesion_int8.onnx"]
+    assert sorted(p.name for p in (tmp_path / "edge_unused").iterdir()) == ["classifier_int8.onnx", "lesion_fp32.onnx"]
+    # running again changes nothing; a looser limit moves the INT8 classifier back
+    assert rebuild_bundle(tmp_path) == {"classifier": "fp32", "lesion": "int8"}
+    assert rebuild_bundle(tmp_path, max_drop=0.2)["classifier"] == "int8"
+    assert (bundle / "classifier_int8.onnx").exists() and not (bundle / "classifier_fp32.onnx").exists()

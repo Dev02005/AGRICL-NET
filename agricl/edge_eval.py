@@ -91,3 +91,38 @@ def choose_precision(rows: list[dict], max_drop: float = 0.02) -> dict[str, str]
     models = dict.fromkeys(r["model"] for r in rows)
     return {m: "int8" if (m, "int8") in acc and acc[(m, "fp32")] - acc[(m, "int8")] <= max_drop else "fp32"
             for m in models}
+
+
+def rebuild_bundle(run_dir: str | Path, max_drop: float = 0.02) -> dict[str, str]:
+    """Point an edge bundle at the precision choose_precision picks from the run's
+    edge_benchmark.csv, without retraining or re-exporting.
+
+    run_dir holds edge_benchmark.csv, edge_bundle/ (edge_bundle.json and the ONNX
+    files) and possibly edge_unused/. The chosen file of each model is moved into
+    edge_bundle/, the other one into edge_unused/, and edge_bundle.json is
+    rewritten. Fixes bundles made before the precision was chosen per model
+    (they used INT8 for both)."""
+    import csv
+    import json
+    import shutil
+
+    run = Path(run_dir)
+    bundle, unused = run / "edge_bundle", run / "edge_unused"
+    with open(run / "edge_benchmark.csv", encoding="utf-8") as f:
+        prec = choose_precision(list(csv.DictReader(f)), max_drop)
+    cfg_path = bundle / "edge_bundle.json"
+    cfg = json.loads(cfg_path.read_text())
+    for task, p in prec.items():
+        keep = f"{task}_{p}.onnx"
+        if not (bundle / keep).exists():
+            if not (unused / keep).exists():
+                raise FileNotFoundError(f"{keep} is in neither {bundle} nor {unused}")
+            shutil.move(str(unused / keep), str(bundle / keep))
+        for other in ("fp32", "int8"):
+            f = bundle / f"{task}_{other}.onnx"
+            if other != p and f.exists():
+                unused.mkdir(exist_ok=True)
+                shutil.move(str(f), str(unused / f.name))
+        cfg[task]["onnx"] = keep
+    cfg_path.write_text(json.dumps(cfg, indent=2))
+    return prec

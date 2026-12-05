@@ -53,6 +53,8 @@ under `MyDrive/Colab Notebooks/agricl-net/`.
    (used only where it costs at most 2 points of accuracy; the classifier stays
    FP32) and reports size, speed and accuracy. Output:
    `MyDrive/Colab Notebooks/agricl-net/agricl_edge_bundle.zip` (runs without PyTorch).
+   `notebooks/06b_fix_edge_bundle.ipynb` (CPU, about 5 minutes) fixes a bundle made
+   before that rule, which used the INT8 classifier, without retraining.
 7. `notebooks/07_results_report.ipynb`: gathers all finished runs into
    `MyDrive/Colab Notebooks/agricl-net/report/` (`report.md` tables plus charts for the
    documentation, including the PDSNets charts). CPU runtime is enough. On Kaggle, attach the outputs
