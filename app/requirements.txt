@@ -1,0 +1,7 @@
+# Streamlit Community Cloud installs this file (it overrides the root requirements.txt).
+# Edge models only, no PyTorch. Choose Python 3.12 when deploying.
+numpy
+pillow
+onnxruntime
+opencv-python-headless  # optional: faster lesion boxes than the pure-NumPy fallback
+streamlit

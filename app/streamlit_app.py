@@ -4,7 +4,9 @@ Run:  streamlit run app/streamlit_app.py
 Models come from a bundle folder: a full bundle (notebook 05) or an edge
 bundle (notebook 06). Without one the app runs in DEMO mode, which only
 previews the interface and is not a diagnosis.
-Environment: AGRICL_BUNDLE (bundle folder), AGRICL_DEMO=1 (force demo).
+Environment: AGRICL_BUNDLE (bundle folder), AGRICL_DEMO=1 (force demo),
+AGRICL_SAVE_UNKNOWN=0/1 (store photos the system cannot identify; off by
+default for the public demo bundle in deploy/edge_bundle).
 Icons are Google Material Symbols (built into Streamlit); no emojis.
 Layout works from phone width up: columns stack below 640 px.
 """
@@ -26,8 +28,12 @@ sys.path.insert(0, str(ROOT))
 
 from agricl.demo import DemoPredictor  # noqa: E402
 
-DEFAULT_BUNDLE = ROOT / "models" / "bundle"
+DEPLOY_BUNDLE = ROOT / "deploy" / "edge_bundle"  # committed edge models for the hosted demo
+BUNDLES = [ROOT / "models" / "bundle", ROOT / "models" / "edge_bundle", DEPLOY_BUNDLE]
+DEFAULT_BUNDLE = next((b for b in BUNDLES if b.is_dir()), BUNDLES[0])
 PLANTSEG = ROOT / "data" / "plantseg"
+DEPLOY_EXAMPLES = ROOT / "deploy" / "examples"
+UNSEEN_EXAMPLES = {"apple_rust", "wheat_stripe_rust"}  # held out of all training
 UNKNOWN_DIR = ROOT / "unknown_images"
 
 # decision status -> (alert kind, icon, title)
@@ -92,12 +98,30 @@ def get_predictor(bundle: str, leaf_method: str):
 
 @st.cache_data
 def example_paths(n: int = 12) -> list[str]:
-    """A few PlantSeg test photos, if the dataset is on this machine."""
+    """A few PlantSeg test photos: from the dataset if it is on this machine,
+    else the small set shipped in deploy/examples."""
     test = PLANTSEG / "images" / "test"
-    if not test.exists():
-        return []
-    files = sorted(test.glob("*.jpg"))
-    return [str(p) for p in random.Random(0).sample(files, min(n, len(files)))]
+    if test.exists():
+        files = sorted(test.glob("*.jpg"))
+        return [str(p) for p in random.Random(0).sample(files, min(n, len(files)))]
+    return [str(p) for p in sorted(DEPLOY_EXAMPLES.glob("*.jpg"))]
+
+
+def example_name(path: str) -> str:
+    stem = Path(path).stem
+    if Path(path).parent != DEPLOY_EXAMPLES:
+        return stem
+    name = stem.replace("_", " ").capitalize()
+    return f"{name} (unseen disease)" if stem in UNSEEN_EXAMPLES else name
+
+
+def save_unknown_enabled(bundle: str) -> bool:
+    """Photos are stored only on a private install: off for the public demo bundle
+    unless AGRICL_SAVE_UNKNOWN=1, and off anywhere with AGRICL_SAVE_UNKNOWN=0."""
+    env = os.environ.get("AGRICL_SAVE_UNKNOWN")
+    if env is not None:
+        return env == "1"
+    return Path(bundle).resolve() != DEPLOY_BUNDLE.resolve()
 
 
 def save_unknown(data: bytes) -> Path:
@@ -124,8 +148,11 @@ with st.sidebar:
         format_func=lambda m: {"sam2": "SAM2 (accurate)", "exg": "Colour index (fast, offline)"}[m],
     )
     explain = st.toggle("Show what the classifier looked at", value=True)
+    st.caption("Models trained on PlantSeg (CC BY-NC 4.0): for research and education, not commercial use. "
+               "Advice is general guidance; confirm with a local agricultural expert.")
 
 predictor, problem = get_predictor(bundle, leaf_method)
+store_unknown = save_unknown_enabled(bundle)
 if type(predictor).__name__ == "EdgePredictor":
     st.sidebar.info("Edge models (offline): colour-index leaf mask, no heatmap.", icon=":material/wifi_off:")
 
@@ -151,11 +178,15 @@ else:
     if not paths:
         st.info("Examples need the PlantSeg dataset in data/plantseg.", icon=":material/info:")
     else:
-        choice = st.selectbox("Example photo (PlantSeg test set)", paths, format_func=lambda p: Path(p).stem)
+        choice = st.selectbox("Example photo (PlantSeg test set)", paths, format_func=example_name)
         data = Path(choice).read_bytes()
+        if Path(choice).parent == DEPLOY_EXAMPLES:
+            st.caption("Photo from the PlantSeg dataset (Wei et al., CC BY-NC 4.0), resized.")
 
 if not data:
     st.info("Add a photo to start.", icon=":material/photo_camera:")
+    if not store_unknown:
+        st.caption("Photos are analysed in memory and not stored.")
     st.stop()
 
 img = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("RGB")
@@ -170,7 +201,11 @@ kind, icon, title = STATUS[d.decision.status]
 same = d.decision.message.rstrip(".") == title
 alert(kind, f"**{title}.**" if same else f"**{title}.** {d.decision.message}", icon)
 if d.decision.status == "unknown" and not d.demo:
-    st.caption(f"Saved for the next learning round: {save_unknown(data).name}")
+    if store_unknown:
+        st.caption(f"Saved for the next learning round: {save_unknown(data).name}")
+    else:
+        st.caption("On a private install this photo would be saved for the next learning round; "
+                   "this public demo does not store photos.")
 
 left, right = st.columns(2)
 left.image(d.image, caption="Your photo", width="stretch")
@@ -204,7 +239,7 @@ if d.advice.severity_note:
 st.caption(d.advice.disclaimer)
 
 with st.expander("Details", icon=":material/list_alt:"):
-    st.write({
+    st.json({
         "severity_percent": round(d.severity.percent, 2),
         "leaf_pixels": d.severity.leaf_pixels,
         "lesion_pixels": d.severity.lesion_pixels,

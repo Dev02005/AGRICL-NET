@@ -1,0 +1,12 @@
+{
+  "lesion": {
+    "onnx": "lesion_int8.onnx",
+    "img_size": 352
+  },
+  "classifier": {
+    "onnx": "classifier_fp32.onnx",
+    "img_size": 224,
+    "classes": "classes.json",
+    "calibration": "calibration.json"
+  }
+}

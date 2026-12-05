@@ -23,3 +23,6 @@ graphify-out/
 
 # local Claude Code preview settings (this PC only)
 /.claude/
+
+# the small edge bundle for the hosted demo is committed on purpose
+!/deploy/edge_bundle/*.onnx
