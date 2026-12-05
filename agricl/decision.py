@@ -20,7 +20,7 @@ MIN_LESION_SHARE = 0.5  # percent of the leaf; below this the leaf counts as les
 MESSAGES = {
     "disease": "Disease identified.",
     "unknown": "Unknown disease: the symptoms do not match any disease the system knows well. "
-               "Please consult an expert. The photo has been saved to help the system learn.",
+               "Please consult an expert.",  # the app says whether the photo was saved
     "uncertain": "Uncertain: the classifier suggests a disease, but almost no diseased area was found. "
                  "Take a closer photo of the affected part.",
     "no_disease": "No diseased area found. If you can see symptoms, take a closer, sharper photo.",
