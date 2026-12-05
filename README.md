@@ -40,6 +40,7 @@ LinkNet-ResNet18) copy the large ones and run in ONNX Runtime without PyTorch.
 | Severity on PDSNets field photos with true lesions | within 7.0 points (R² 0.81) |
 | Full system on PDSNets | 35.9 points off: the lesion model marks whole regions on soybean and wheat |
 | Unseen-disease photos answered "Unknown" | 12.1% (weak; future work) |
+| Random web photos (`Sample Test 1.pdf`) | 13 of 20 known-disease photos exactly right, 3 more with the right disease on a related plant; healthy leaves not handled |
 | Edge bundle | 28 MB, about 0.12 s per photo on a 4-core CPU (full models: 908 MB, about 12 s) |
 
 Project status: about 96% complete. All code is written and tested (83 unit
@@ -55,6 +56,7 @@ All in `files/new files/`:
 | `Detailed Document.docx` | The full report with every detail, plus "How the Project Was Built": training settings, how results were measured, problems and fixes, deployment, testing, how to run |
 | `AgriCL-Net Explained Simply.docx` | How the project works, the technologies and the changes from the old plan, in very simple words |
 | `AgriCL-Net presentation.pptx` | The presentation, 12 slides with speaker notes |
+| `Sample Test 1.pdf` | The live app tested with 25 random leaf photos from the internet: each photo, the disease it shows and what the app answered |
 | `Changes.docx` | Every change from the original plan, with the reason |
 
 `files/old files/` holds the base papers, paper notes and the original
