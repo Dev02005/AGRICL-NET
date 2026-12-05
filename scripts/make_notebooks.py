@@ -805,6 +805,7 @@ SKIP_FILES = ('*.pt', '*.pth', '*.zip', '*.npz')   # copy the ONNX files, not th
     *BASE_SETUP[2:4],
     md("## Rebuild the bundle and check that it runs"),
     code("""
+!pip -q install onnxruntime
 import json, numpy as np
 from PIL import Image
 from agricl.edge import EdgePredictor

@@ -93,7 +93,7 @@ With the edge models (no PyTorch; Python 3.11 to 3.14, also on a Raspberry Pi
 with 64-bit Raspberry Pi OS Bookworm):
 
 1. `python -m pip install -r requirements-edge.txt`
-2. Unzip the bundle from notebook 06 into `models/edge_bundle/` and set that
+2. Unzip the bundle from notebook 06 (or 06b) into `models/edge_bundle/` and set that
    folder in the app's sidebar, or benchmark it from the command line:
    `python scripts/edge_benchmark.py --bundle models/edge_bundle --images <photos>`
 
