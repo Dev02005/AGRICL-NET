@@ -18,7 +18,7 @@ diseases without forgetting old ones. Design: `files/new files/`.
 | `deploy/` | Edge bundle and example photos for the hosted demo (see `deploy/README.md`) |
 | `data/` | Datasets, not committed |
 | `files/old files/` | Base papers, paper notes, original documentation and slides |
-| `files/new files/` | Revised documentation (`New Document.docx`) and the list of changes (`Changes.docx`) |
+| `files/new files/` | Documentation: `New Document.docx` (simple) and `New Document - Detailed.docx` (every setting, problem and fix), slides: `AgriCL-Net presentation.pptx` (12 slides) and `AgriCL-Net presentation - Detailed.pptx` (20 slides), and the list of changes (`Changes.docx`) |
 
 ## Local setup (CPU)
 
