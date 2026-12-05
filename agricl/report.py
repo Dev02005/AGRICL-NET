@@ -104,17 +104,30 @@ PDSNETS_SYSTEMS = {
 
 
 def section_pdsnets(res: dict) -> str:
+    """Per system: the test half (methods were chosen on the dev half) and all photos;
+    then the full system per disease."""
     if not res:
         return NOT_RUN
-    rows = []
+    rows, per_disease = [], []
     for name, r in res.items():
         for system, v in r.items():
-            a = v.get("all", {})
-            rows.append([name, PDSNETS_SYSTEMS.get(system, system), a.get("images", "n/a"),
-                         num(a.get("severity_r2")), num(a.get("severity_rmse"), 2), num(a.get("severity_mae"), 2),
-                         pct(a.get("level_accuracy")), num(a.get("mean_lesion_dice")), num(a.get("mean_leaf_iou"))])
-    return md_table(["Run", "System", "Images", "Severity R²", "RMSE (points)", "MAE (points)", "Level correct",
-                     "Lesion Dice", "Leaf IoU"], rows)
+            for label, a in (("test half", v.get("by_split", {}).get("test")), ("all", v.get("all"))):
+                if a:
+                    rows.append([name, PDSNETS_SYSTEMS.get(system, system), label, a.get("images", "n/a"),
+                                 num(a.get("severity_r2")), num(a.get("severity_rmse"), 2),
+                                 num(a.get("severity_mae"), 2), pct(a.get("level_accuracy")),
+                                 num(a.get("mean_lesion_dice")), num(a.get("mean_leaf_iou"))])
+        for d, a in r.get("full_sam2_leaf", {}).get("by_disease", {}).items():
+            per_disease.append([name, d, a.get("images", "n/a"), num(a.get("mean_true_severity"), 1),
+                                num(a.get("severity_rmse"), 2), num(a.get("mean_lesion_dice")),
+                                num(a.get("mean_leaf_iou"))])
+    out = md_table(["Run", "System", "Photos", "Count", "Severity R²", "RMSE (points)", "MAE (points)",
+                    "Level correct", "Lesion Dice", "Leaf IoU"], rows)
+    if per_disease:
+        out += "\n\nFull system per disease (all photos):\n\n" + md_table(
+            ["Run", "Disease", "Photos", "Mean true severity (%)", "RMSE (points)", "Lesion Dice", "Leaf IoU"],
+            per_disease)
+    return out
 
 
 def section_classifier(res: dict) -> str:
@@ -181,10 +194,12 @@ def key_claim(res: dict) -> str:
         if s is not None and u is not None:
             lines.append(f"- Severity ({name}): R² {num(s)} on seen vs {num(u)} on unseen diseases.")
     for name, r in res["pdsnets"].items():
-        a = r.get("full_sam2_leaf", {}).get("all")
-        if a:
-            lines.append(f"- True severity on PDSNets ({name}, {a['images']} photos of the three unseen diseases): "
-                         f"R² {num(a['severity_r2'])}, RMSE {num(a['severity_rmse'], 1)} points.")
+        for system, what in (("full_sam2_leaf", "full system"), ("true_lesion_sam2_leaf", "leaf mask alone")):
+            v = r.get(system, {})
+            a, half = (v["by_split"]["test"], "test half") if "test" in v.get("by_split", {}) else (v.get("all"), "all")
+            if a:
+                lines.append(f"- True severity on PDSNets, {what} ({name}, {half}, {a['images']} photos of the three "
+                             f"unseen diseases): R² {num(a['severity_r2'])}, RMSE {num(a['severity_rmse'], 1)} points.")
     return "\n".join(lines) if lines else NOT_RUN
 
 

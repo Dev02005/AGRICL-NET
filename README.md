@@ -55,7 +55,8 @@ under `MyDrive/Colab Notebooks/agricl-net/`.
    `MyDrive/Colab Notebooks/agricl-net/agricl_edge_bundle.zip` (runs without PyTorch).
 7. `notebooks/07_results_report.ipynb`: gathers all finished runs into
    `MyDrive/Colab Notebooks/agricl-net/report/` (`report.md` tables plus charts for the
-   documentation). CPU runtime is enough.
+   documentation, including the PDSNets charts). CPU runtime is enough. On Kaggle, attach the outputs
+   of notebooks 08 and 02; only result files are copied, model weights are skipped.
 8. `notebooks/08_pdsnets_severity.ipynb`: true severity on the PDSNets field dataset
    (240 photos with leaf and spot labels, all three diseases held out of training);
    separates lesion-model error from leaf-mask error. Run it before notebook 07.

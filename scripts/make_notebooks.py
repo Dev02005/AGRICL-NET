@@ -64,7 +64,7 @@ if ON_KAGGLE:
     for src in glob.glob('/kaggle/input/**/agricl-net/runs/*', recursive=True):
         dst = f'{{DRIVE}}/runs/{{os.path.basename(src)}}'
         if os.path.isdir(src) and not os.path.exists(dst):
-            shutil.copytree(src, dst)
+            shutil.copytree(src, dst, ignore=shutil.ignore_patterns(*globals().get('SKIP_FILES', ())))
             print('copied earlier results:', os.path.basename(src))
 else:
     from google.colab import drive
@@ -794,15 +794,23 @@ write("07_results_report.ipynb", [
     md("""
 # AgriCL-Net, step 7: results report
 
-Collects the results of every finished run in `MyDrive/Colab Notebooks/agricl-net/runs` (smoke tests excluded) into
-`MyDrive/Colab Notebooks/agricl-net/report/`:
+Collects the results of every finished run (smoke tests excluded) into `agricl-net/report/`:
 
 * `report.md`: all results as tables, ready to copy into the documentation;
 * `key_claim.png`: seen vs. unseen diseases (the project's main claim);
 * `continual_learning.png`: accuracy as new diseases are added, per method;
-* `edge.png`: size and speed of the edge models, FP32 vs. INT8.
+* `edge.png`: size and speed of the edge models, FP32 vs. INT8;
+* `pdsnets_error.png` and `pdsnets_scatter.png`: true severity on the PDSNets field photos (notebook 08).
 
 Steps that have not been run yet are marked "Not run yet". No GPU needed: a CPU runtime is enough.
+
+**Kaggle inputs** (*File > Add input > Your Work*): the outputs of **notebook 08** (it also holds the runs of
+notebooks 01, 03, 04 and 06) and **notebook 02**. Only the result files are copied; model weights are skipped.
+On Colab the runs are read from Google Drive.
+"""),
+    md("## Settings"),
+    code("""
+SKIP_FILES = ('*.pt', '*.pth', '*.onnx', '*.data', '*.zip', '*.npz')   # weights are not needed for the report
 """),
     *BASE_SETUP[2:4],
     md("## Build the report"),
@@ -866,12 +874,49 @@ for name, r in res['edge'].items():
     ax[0].bar(labels, [float(x['size_mb']) for x in b], color='#2e7d32'); ax[0].set_title('size (MB)')
     ax[1].bar(labels, [float(x['ms_1_thread']) for x in b], color='#1565c0'); ax[1].set_title('ms per image, 1 CPU thread')
     save(fig, 'edge.png')
+"""),
+    md("## True severity on PDSNets (notebook 08), test half"),
+    code("""
+import csv
+SHORT = {'full_sam2_leaf': 'Full system', 'lesion_model_true_leaf': 'Lesion model + true leaf',
+         'true_lesion_sam2_leaf': 'True lesions + SAM2 leaf', 'true_lesion_sam2v1_leaf': 'True lesions + SAM2 leaf v1',
+         'colour_leaf_v1': 'Colour-index leaf', 'edge_v1': 'Edge models'}
+for name, r in res['pdsnets'].items():
+    systems = [m for m in SHORT if m in r]
+    err = [r[m].get('by_split', {}).get('test', r[m]['all'])['severity_rmse'] for m in systems]
+    fig, ax = plt.subplots(figsize=(8, 3.5))
+    ax.barh([SHORT[m] for m in systems][::-1], err[::-1], color='#2e7d32')
+    for y, e in enumerate(err[::-1]):
+        ax.text(e + 0.5, y, f'{e:.1f}', va='center')
+    ax.set_xlim(0, max(err) * 1.15)
+    ax.set_xlabel('severity error, RMSE (percentage points)')
+    fig.suptitle('True severity on 3 unseen diseases (PDSNets, test half)')
+    save(fig, 'pdsnets_error.png')
+
+    rows = [x for x in csv.DictReader(open(f'{RUNS}/{name}/pdsnets_per_image.csv')) if x['split'] == 'test']
+    pair = [m for m in ('full_sam2_leaf', 'true_lesion_sam2_leaf') if m in r]
+    fig, axes = plt.subplots(1, len(pair), figsize=(4.5 * len(pair), 4), squeeze=False)
+    colours = {'apple rust': '#c62828', 'soybean bacterial blight': '#1565c0', 'wheat stripe rust': '#f9a825'}
+    for ax, m in zip(axes[0], pair):
+        for d, c in colours.items():
+            pts = [(float(x['severity_true']), float(x['severity_est'])) for x in rows
+                   if x['system'] == m and x['disease'] == d]
+            if pts:
+                ax.scatter(*zip(*pts), s=12, color=c, label=d, alpha=0.8)
+        ax.plot([0, 100], [0, 100], 'k--', lw=1)
+        ax.set_xlim(0, 100); ax.set_ylim(0, 100)
+        ax.set_xlabel('true severity (%)'); ax.set_ylabel('estimated severity (%)')
+        ax.set_title(SHORT[m])
+    axes[0][0].legend(fontsize=8)
+    save(fig, 'pdsnets_scatter.png')
+if not res['pdsnets']:
+    print('PDSNets: attach the output of notebook 08')
 !ls -la "{REPORT}"
 """),
     md("""
 ## Next
-Copy the tables from `report.md` and the charts into the documentation ("New Document"), in a new
-"Results" section, and update the Evaluation Plan with the measured numbers.
+Copy the tables from `report.md` and the charts into the documentation ("New Document") and the presentation.
+On Kaggle the report is in the notebook's *Output* tab (`agricl-net/report/`).
 """),
 ])
 
