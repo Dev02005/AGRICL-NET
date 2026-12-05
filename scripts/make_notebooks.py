@@ -958,7 +958,7 @@ if not res['pdsnets']:
 """),
     md("""
 ## Next
-Copy the tables from `report.md` and the charts into the documentation ("New Document") and the presentation.
+Copy the tables from `report.md` and the charts into the documentation ("Submission Document.docx" and "Detailed Document.docx") and the presentation.
 On Kaggle the report is in the notebook's *Output* tab (`agricl-net/report/`).
 """),
 ])

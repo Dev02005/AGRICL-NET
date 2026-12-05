@@ -51,11 +51,10 @@ All in `files/new files/`:
 
 | File | What it is |
 | --- | --- |
+| `Submission Document.docx` | The project report for submission, with the title page; short and plain |
+| `Detailed Document.docx` | The full report with every detail, plus "How the Project Was Built": training settings, how results were measured, problems and fixes, deployment, testing, how to run |
 | `AgriCL-Net Explained Simply.docx` | How the project works, the technologies and the changes from the old plan, in very simple words |
-| `New Document.docx` | The project report, short and plain |
-| `New Document - Detailed.docx` | The full report, plus "How the Project Was Built": training settings, how results were measured, problems and fixes, deployment, testing, how to run |
 | `AgriCL-Net presentation.pptx` | The presentation, 12 slides with speaker notes |
-| `AgriCL-Net presentation - Detailed.pptx` | The longer 20-slide presentation |
 | `Changes.docx` | Every change from the original plan, with the reason |
 
 `files/old files/` holds the base papers, paper notes and the original
