@@ -134,6 +134,24 @@ def save_unknown(data: bytes) -> Path:
     return path
 
 
+def app_version() -> str:
+    """Short git commit of the running code, so the live demo shows which version it runs."""
+    git = ROOT / ".git"
+    try:
+        head = (git / "HEAD").read_text().strip()
+        if not head.startswith("ref: "):
+            return head[:7]
+        ref = head[5:]
+        if (git / ref).is_file():
+            return (git / ref).read_text().strip()[:7]
+        for line in (git / "packed-refs").read_text().splitlines():
+            if line.endswith(" " + ref):
+                return line[:7]
+    except OSError:
+        pass
+    return ""
+
+
 def alert(kind: str, text: str, icon: str) -> None:
     getattr(st, kind)(text, icon=icon)
 
@@ -150,6 +168,8 @@ with st.sidebar:
     explain = st.toggle("Show what the classifier looked at", value=True)
     st.caption("Models trained on PlantSeg (CC BY-NC 4.0): for research and education, not commercial use. "
                "Advice is general guidance; confirm with a local agricultural expert.")
+    if version := app_version():
+        st.caption(f"Version {version}")
 
 predictor, problem = get_predictor(bundle, leaf_method)
 store_unknown = save_unknown_enabled(bundle)
