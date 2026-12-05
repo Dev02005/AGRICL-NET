@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import logging
 import os
 import random
 import sys
@@ -229,9 +230,20 @@ if not data:
         st.caption("Photos are analysed in memory and not stored.")
     st.stop()
 
-img = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("RGB")
-with st.spinner("Analysing the photo..."):
-    d = predictor.diagnose(img, explain=explain)
+try:  # convert() reads the whole file, so damaged and fake images fail here, not later
+    img = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("RGB")
+except Exception:  # not an image, damaged, or too large to open safely
+    st.error("This file could not be opened as a photo. Please upload a JPG or PNG picture of a leaf.",
+             icon=":material/broken_image:")
+    st.stop()
+try:
+    with st.spinner("Analysing the photo..."):
+        d = predictor.diagnose(img, explain=explain)
+except Exception:
+    logging.exception("diagnosis failed")  # full details go to the server log only
+    st.error("Something went wrong while analysing this photo. Please try another photo.",
+             icon=":material/error:")
+    st.stop()
 
 # ----------------------------------------------------------------- results
 for issue in d.quality.issues:
