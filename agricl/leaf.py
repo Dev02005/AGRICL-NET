@@ -3,9 +3,11 @@
 Two methods:
 - vegetation_mask: Excess Green index + Otsu threshold. NumPy only, runs on
   any CPU; the offline fallback and the source of SAM2 prompts.
-- SAM2LeafSegmenter: SAM2 (pretrained, no training) prompted with points
-  sampled from the vegetation mask and the lesions; the candidate mask that
-  best agrees with the vegetation mask is kept.
+- SAM2LeafSegmenter: SAM2 (pretrained, no training). By default prompted
+  from the lesions, keeping the smallest candidate that contains them (the
+  leaf they sit on); the original green-index prompting is prompt="vegetation".
+  On the PDSNets field photos (notebook 08, dev half) the lesion prompts cut
+  the leaf-only severity RMSE from 24.8 to 9.4 points.
 Lesion pixels are always added to the leaf, since diseased tissue is often
 brown or yellow and missed by a green index.
 """
@@ -174,15 +176,15 @@ def choose_leaf_mask(masks: np.ndarray, scores: np.ndarray, lesion: np.ndarray,
 
 
 class SAM2LeafSegmenter:
-    """prompt="vegetation": points from the green-index mask plus the lesions,
-    candidate closest to the green-index mask (the original method).
-    prompt="lesion": one prompt per lesion point, the leaf is the smallest
-    candidate that contains the lesions (choose_leaf_mask); used when field
-    photos have green backgrounds or other leaves."""
+    """prompt="lesion" (default): one prompt per lesion point, the leaf is the
+    smallest candidate that contains the lesions (choose_leaf_mask); robust
+    to green backgrounds and other leaves in field photos.
+    prompt="vegetation": points from the green-index mask plus the lesions,
+    candidate closest to the green-index mask (the original method, v1)."""
 
     def __init__(self, repo_dir: str, size: str = "l", checkpoint: str | None = None,
                  device: str = "cuda", n_veg_points: int = 5, n_lesion_points: int = 2, seed: int = 0,
-                 prompt: str = "vegetation") -> None:
+                 prompt: str = "lesion") -> None:
         from .models.sam2unet import CONFIGS, _import_repo
 
         build_sam2 = _import_repo(repo_dir)[0]
