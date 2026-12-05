@@ -4,6 +4,8 @@ Plant disease diagnosis from a leaf photo: disease name, lesion mask, severity
 (Mild / Moderate / Severe) and advice, with a classifier that learns new
 diseases without forgetting old ones. Design: `files/new files/`.
 
+**Live demo:** https://agricl-net-jpe8otcdn9xz7trhtqrm3g.streamlit.app (edge models on Streamlit Community Cloud; works on a phone).
+
 ## Layout
 
 | Path | Contents |
@@ -12,6 +14,8 @@ diseases without forgetting old ones. Design: `files/new files/`.
 | `scripts/` | Dataset download and inspection scripts |
 | `tests/` | Unit tests (`pytest`) |
 | `notebooks/` | Colab/Kaggle training notebooks (GPU) |
+| `app/` | Streamlit app; `app/requirements.txt` is what Streamlit Community Cloud installs |
+| `deploy/` | Edge bundle and example photos for the hosted demo (see `deploy/README.md`) |
 | `data/` | Datasets, not committed |
 | `files/old files/` | Base papers, paper notes, original documentation and slides |
 | `files/new files/` | Revised documentation (`New Document.docx`) and the list of changes (`Changes.docx`) |
@@ -74,6 +78,12 @@ not the .ipynb files.
 The app works from phone width up (columns stack below 640 px; the camera
 option opens the phone camera) and uses Material icons only, no emojis.
 Settings live in `.streamlit/config.toml`; run it from the project folder.
+The bundle folder defaults to the first of `models/bundle/`, `models/edge_bundle/`
+and `deploy/edge_bundle/` that exists.
+
+Hosted demo: deployed from this repository on Streamlit Community Cloud (main
+file `app/streamlit_app.py`, Python 3.12); it uses `deploy/edge_bundle/` and the
+photos in `deploy/examples/`. Pushing to `main` updates it.
 
 Demo mode (no models; previews the interface, not a real diagnosis):
 
@@ -98,7 +108,8 @@ with 64-bit Raspberry Pi OS Bookworm):
    `python scripts/edge_benchmark.py --bundle models/edge_bundle --images <photos>`
 
 Photos the app cannot identify are saved to `unknown_images/` for the next
-continual-learning round.
+continual-learning round, except with the public demo bundle in `deploy/edge_bundle/`
+(set `AGRICL_SAVE_UNKNOWN=1` or `0` to override).
 
 ## Datasets
 
