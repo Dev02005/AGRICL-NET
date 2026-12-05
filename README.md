@@ -57,6 +57,7 @@ All in `files/new files/`:
 | `AgriCL-Net Explained Simply.docx` | How the project works, the technologies and the changes from the old plan, in very simple words |
 | `AgriCL-Net presentation.pptx` | The presentation, 12 slides with speaker notes |
 | `Sample Test 1.pdf` | The live app tested with 25 random leaf photos from the internet: each photo, the disease it shows and what the app answered |
+| `Further Work.docx` | Limitations found in testing, how to overcome each one, and the recommended order of next steps |
 | `Changes.docx` | Every change from the original plan, with the reason |
 
 `files/old files/` holds the base papers, paper notes and the original
