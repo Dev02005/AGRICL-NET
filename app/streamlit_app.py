@@ -18,6 +18,7 @@ import io
 import os
 import random
 import sys
+import time
 from pathlib import Path
 
 import streamlit as st
@@ -26,7 +27,26 @@ from PIL import Image, ImageOps
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+
+def drop_stale_agricl() -> None:
+    """Streamlit reloads only files under app/. After a git pull (the hosted demo updates on every push),
+    forget the old agricl modules and cached models so the new code is used without a restart."""
+    loaded = sys.modules.get("agricl")
+    if loaded is None:
+        return
+    newest = max(p.stat().st_mtime for p in (ROOT / "agricl").rglob("*.py"))
+    if newest > getattr(loaded, "_loaded_at", 0.0):
+        for name in [n for n in sys.modules if n == "agricl" or n.startswith("agricl.")]:
+            del sys.modules[name]
+        st.cache_resource.clear()
+
+
+drop_stale_agricl()
+import agricl  # noqa: E402
 from agricl.demo import DemoPredictor  # noqa: E402
+
+if not hasattr(agricl, "_loaded_at"):
+    agricl._loaded_at = time.time()
 
 DEPLOY_BUNDLE = ROOT / "deploy" / "edge_bundle"  # committed edge models for the hosted demo
 BUNDLES = [ROOT / "models" / "bundle", ROOT / "models" / "edge_bundle", DEPLOY_BUNDLE]
