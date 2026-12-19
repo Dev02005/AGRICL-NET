@@ -197,13 +197,21 @@ with st.sidebar:
 
 predictor, problem = get_predictor(bundle, leaf_method)
 store_unknown = save_unknown_enabled(bundle)
+checks_plant = getattr(predictor, "plant_checker", None) is not None  # bundle trained by notebook 09
 if type(predictor).__name__ == "EdgePredictor":
     st.sidebar.info("Edge models (offline): colour-index leaf mask, no heatmap.", icon=":material/wifi_off:")
 
 # ------------------------------------------------------------------- input
 st.title(":material/eco: Plant disease diagnosis")
-st.write("Upload or take a photo of a leaf, fruit or vegetable. AgriCL-Net recognises the plant, checks whether it "
-         "is healthy, finds the diseased area, estimates how severe it is, names the disease and suggests what to do.")
+if checks_plant:  # only promise what this bundle can actually do
+    st.write("Upload or take a photo of a leaf, fruit or vegetable. AgriCL-Net recognises the plant, checks whether "
+             "it is healthy, finds the diseased area, estimates how severe it is, names the disease and suggests "
+             "what to do.")
+else:
+    st.write("Upload or take a photo of a diseased leaf or fruit. AgriCL-Net finds the diseased area, estimates how "
+             "severe it is, names the disease and suggests what to do.")
+    st.caption("This version has not learned what a healthy plant looks like, so it names a disease for every photo. "
+               "Give it a plant that shows symptoms.")
 if problem:
     st.warning(f"**Demo mode: not a real diagnosis.** {problem} The disease names are placeholders and the "
                "diseased area is guessed from colour. Create a model bundle with notebook 05 or 06 to use the "
