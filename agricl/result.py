@@ -8,6 +8,7 @@ import numpy as np
 
 from .advice import Advice
 from .decision import Decision
+from .plant_check import PlantCheck
 from .quality import QualityResult
 from .severity import SeverityResult
 
@@ -27,3 +28,4 @@ class Diagnosis:
     cam_overlay: np.ndarray | None = None  # Grad-CAM over the classifier's crop
     timings: dict = field(default_factory=dict)  # seconds per stage
     demo: bool = False
+    plant: PlantCheck | None = None  # plant and health check, when the bundle has one

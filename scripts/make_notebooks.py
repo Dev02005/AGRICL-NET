@@ -1133,3 +1133,178 @@ plt.tight_layout(); fig.savefig(f'{OUT}/examples.png', dpi=120); plt.show()
 * Then run notebook 07 (results report) with this notebook's output attached as well.
 """),
 ])
+
+# ------------------------------------------------- 09: plant and health check
+write("09_plant_health_check.ipynb", [
+    md("""
+# AgriCL-Net, step 9: plant and health check
+
+The disease classifier only learned diseases, so it calls **every** photo diseased (also healthy leaves and
+healthy fruit) and sometimes names a disease of the wrong crop. This notebook trains a small extra model
+(MobileNetV3, about 4 M parameters) that looks at the whole photo and answers two questions first:
+
+1. **Which plant is it?** One of the 34 PlantSeg plants, or "other" (fruit and vegetables of other plants).
+2. **Is it healthy or diseased?**
+
+The app then says "healthy" for healthy photos, limits the disease list to diseases of the recognised plant,
+and says "plant not supported" when the plant is not one of the 34.
+
+| Photos | Source | Licence |
+| --- | --- | --- |
+| Diseased leaves and fruit, 34 plants | PlantSeg v7 (Zenodo, downloaded below) | CC BY-NC 4.0 |
+| Healthy leaves, 30 of the 34 plants (field photos) | PlantWild v1 (Hugging Face, 2.7 GB, downloaded below) | CC BY-NC-ND 4.0 |
+| Healthy fruit and vegetables, white background | Fruits-360 (`moltean/fruits`) | CC BY-SA 4.0 |
+| Fresh fruit and vegetables, phone photos | Fresh and Stale Images (`raghavrpotdar/fresh-and-stale-images-of-fruits-and-vegetables`) | CC0 |
+| Good-quality fruit, phone photos | FruitNet (`shashwatwork/fruitnet-indian-fruits-dataset-with-quality`) | CC BY-SA 4.0 |
+
+Images are only used for training here and are not redistributed. The three held-out diseases stay out of
+training, so the "unseen" result shows whether the plant is still recognised on a disease the model never saw.
+
+**Needs:** GPU T4, Internet on, and the three fruit datasets attached with *File > Add input* (search the names
+in the table). If one is not attached it is downloaded with `kagglehub` (slower). Run once with
+`SMOKE_TEST = True` (a few photos, 1 epoch), then set it to `False` and *Save Version* (about 1 hour).
+"""),
+    md("## Settings"),
+    code("""
+EPOCHS = 15
+BATCH = 64
+SMOKE_TEST = True   # True: 30 photos per source and split, 1 epoch. Set False for the real run.
+"""),
+    *BASE_SETUP,
+    code("""
+!pip -q install timm onnx onnxruntime
+RUN = 'plant_check' + ('_smoke' if SMOKE_TEST else '')
+OUT = f'{DRIVE}/runs/{RUN}'
+print('results ->', OUT)
+"""),
+    md("## PlantWild v1: healthy leaves only (the 2.7 GB zip is read, only the healthy folders are unpacked)"),
+    code("""
+import zipfile
+from agricl.plant_check import PLANTS
+PW_ZIP = f'{CACHE}/plantwild.zip'
+if not os.path.exists(PW_ZIP):
+    !wget -q --show-progress -O "{PW_ZIP}" "https://huggingface.co/datasets/uqtwei2/PlantWild/resolve/main/plantwild.zip"
+PLANTWILD = f'{WORK}/data/plantwild'
+if not os.path.exists(f'{PLANTWILD}/trainval.txt'):
+    with zipfile.ZipFile(PW_ZIP) as z:
+        keep = [n for n in z.namelist()
+                if n == 'plantwild/trainval.txt'
+                or (n.startswith('plantwild/images/') and n.split('/')[2].endswith(' leaf')
+                    and n.split('/')[2][:-5] in PLANTS)]
+        z.extractall(f'{WORK}/data', members=keep)
+print(PLANTWILD, len(glob.glob(f'{PLANTWILD}/images/*')), 'healthy leaf folders')
+"""),
+    md("## Fruit datasets (attached inputs, or kagglehub)"),
+    code("""
+def dataset_root(slug):
+    name = slug.split('/')[1]
+    for pat in (f'/kaggle/input/{name}', f'/kaggle/input/*/{name}', f'/kaggle/input/*/*/{name}', f'/kaggle/input/*/*/*/{name}'):
+        hits = [p for p in glob.glob(pat) if os.path.isdir(p)]
+        if hits:
+            return hits[0]
+    import kagglehub
+    return kagglehub.dataset_download(slug)
+
+FRUITS360 = dataset_root('moltean/fruits')
+FRESH = dataset_root('raghavrpotdar/fresh-and-stale-images-of-fruits-and-vegetables')
+FRUITNET = dataset_root('shashwatwork/fruitnet-indian-fruits-dataset-with-quality')
+print(FRUITS360, FRESH, FRUITNET, sep='\\n')
+"""),
+    md("""
+## Photo lists, and a check of the folder name -> plant mapping
+
+Read the mapping: every fruit folder must point to the right plant ("other" = not one of the 34).
+"""),
+    code("""
+from collections import defaultdict
+from agricl.data.healthy import fruit_plant
+from agricl.train_plant_check import PlantCheckConfig, prepare
+
+cfg = PlantCheckConfig(
+    out_dir=OUT, plantseg_root=DATA, plantwild_root=PLANTWILD, fruits360_root=FRUITS360,
+    fresh_root=FRESH, fruitnet_root=FRUITNET, cache_dir=f'{WORK}/plant-check-cache',
+    batch_size=BATCH, epochs=1 if SMOKE_TEST else EPOCHS, limit=30 if SMOKE_TEST else 0,
+)
+mapping = defaultdict(set)
+for root in (FRUITS360, FRESH, FRUITNET):
+    for d in glob.glob(f'{root}/**/', recursive=True):
+        name = os.path.basename(os.path.normpath(d))
+        if glob.glob(os.path.join(glob.escape(d), '*.jpg')) or glob.glob(os.path.join(glob.escape(d), '*.png')):
+            mapping[str(fruit_plant(name))].add(name)
+for plant in sorted(mapping):
+    names = sorted(mapping[plant])
+    print(f'{plant:12s} {len(names):3d} folders: {", ".join(names[:12])}{" ..." if len(names) > 12 else ""}')
+
+splits = prepare(cfg)
+print({k: len(v) for k, v in splits.items()})
+"""),
+    md("## Training examples (Fruits-360 photos are pasted onto new backgrounds)"),
+    code("""
+import random, matplotlib.pyplot as plt, numpy as np
+from agricl.train_plant_check import PlantHealthDataset
+from agricl.data.lesion_dataset import MEAN, STD
+
+bgs = [it.path for it in splits['train'] if it.source in ('plantseg', 'plantwild')]
+ds = PlantHealthDataset(splits['train'], 224, train=True, composite_p=cfg.composite_p, backgrounds=bgs)
+by_source = defaultdict(list)
+for i, it in enumerate(ds.items):
+    by_source[it.source].append(i)
+picks = [i for src in sorted(by_source) for i in random.Random(1).sample(by_source[src], min(3, len(by_source[src])))]
+fig, axes = plt.subplots(2, (len(picks) + 1) // 2, figsize=(2.6 * ((len(picks) + 1) // 2), 6))
+for ax in axes.flat:
+    ax.axis('off')
+for ax, i in zip(axes.flat, picks):
+    b = ds[i]
+    img = (b['image'].permute(1, 2, 0).numpy() * STD + MEAN).clip(0, 1)
+    it = ds.items[i]
+    ax.imshow(img); ax.set_title(f"{it.source}\\n{it.plant}, {'healthy' if it.healthy else 'diseased'}", fontsize=8)
+os.makedirs(OUT, exist_ok=True)
+plt.tight_layout(); fig.savefig(f'{OUT}/train_examples.png', dpi=100); plt.show()
+"""),
+    md("## Train (resumes automatically)"),
+    code("""
+from agricl.train_plant_check import train, final_report, export
+model = train(cfg, splits)
+"""),
+    md("""
+## Final evaluation
+
+Per group of test photos:
+* `plant_top1`: plant named correctly; `recognised_and_right`: named correctly and confident enough to be used.
+* `called_healthy`: share called healthy (should be near 1 for healthy sources, near 0 for PlantSeg).
+* `unseen/plantseg`: the three held-out diseases: plant still recognised? still called diseased?
+* `other_called_unsupported`: fruit of other plants correctly answered "plant not supported".
+"""),
+    code("""
+results = final_report(cfg, splits)
+"""),
+    md("## Export to ONNX for the app"),
+    code("""
+BUNDLE = f'{OUT}/bundle'
+export(cfg, BUNDLE)
+shutil.make_archive(f'{OUT}/plant_check_bundle', 'zip', BUNDLE)
+print(sorted(os.listdir(BUNDLE)))
+"""),
+    md("## Check with the app's own code (ONNX Runtime, as on the live site)"),
+    code("""
+import json
+from PIL import Image
+from agricl.plant_check import PlantChecker
+
+checker = PlantChecker.from_bundle(BUNDLE, {'onnx': 'plant_check.onnx', 'config': 'plant_check.json'})
+for src in sorted({it.source for it in splits['test']}):
+    items = [it for it in splits['test'] if it.source == src]
+    for it in random.Random(0).sample(items, min(3, len(items))):
+        c = checker(Image.open(it.path))
+        print(f"{src:10s} truth: {it.plant:12s} {'healthy ' if it.healthy else 'diseased'} | "
+              f"model: {str(c.plant):12s} {c.confidence:.2f} healthy p={c.healthy_probability:.2f}")
+"""),
+    md("""
+## Next
+* Smoke test passed? Set `SMOKE_TEST = False` and *Save Version* (GPU).
+* The app needs `bundle/plant_check.onnx` and `bundle/plant_check.json` (also zipped as
+  `plant_check_bundle.zip` in the *Output* tab). Put both in `deploy/edge_bundle/` and add
+  `"plant_check": {"onnx": "plant_check.onnx", "config": "plant_check.json"}` to `edge_bundle.json`.
+* `results.json` holds the numbers for the documents.
+"""),
+])

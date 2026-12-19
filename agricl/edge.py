@@ -6,8 +6,9 @@ Raspberry Pi or Jetson. No Grad-CAM here (it needs gradients).
 
 Edge bundle layout (written by notebook 06):
     edge_bundle.json   {"lesion": {"onnx", "img_size"},
-                        "classifier": {"onnx", "img_size", "classes", "calibration"}}
-    *.onnx, classes.json, calibration.json
+                        "classifier": {"onnx", "img_size", "classes", "calibration"},
+                        "plant_check": {"onnx", "config"}}   (optional, notebook 09)
+    *.onnx, classes.json, calibration.json, plant_check.json
 Preprocessing matches training: PIL resize (bilinear for lesions, bicubic for
 the classifier) and ImageNet normalisation.
 """
@@ -22,10 +23,10 @@ from typing import Callable
 import numpy as np
 from PIL import Image
 
-from .advice import advice_for
+from .advice import advice_for, healthy_advice
 from .calibration import softmax
-from .decision import decide
 from .leaf import vegetation_mask
+from .plant_check import PlantChecker, combine
 from .predictor import min_box_area
 from .quality import check_quality
 from .result import Diagnosis
@@ -72,7 +73,8 @@ class EdgePredictor:
     def __init__(self, bundle_dir: str | Path | None = None, *, lesion_model: Model | None = None,
                  classifier: Model | None = None, classes: list[str] | None = None,
                  temperature: float = 1.0, threshold: float = 0.0,
-                 lesion_size: int = 352, cls_size: int = 224, threads: int | None = None) -> None:
+                 lesion_size: int = 352, cls_size: int = 224, threads: int | None = None,
+                 plant_checker: Callable | None = None) -> None:
         if bundle_dir is not None:
             d = Path(bundle_dir)
             cfg = json.loads((d / "edge_bundle.json").read_text())
@@ -83,11 +85,14 @@ class EdgePredictor:
             cal = json.loads((d / cls["calibration"]).read_text())
             temperature, threshold = float(cal["temperature"]), float(cal["unknown_threshold"])
             lesion_size, cls_size = int(les["img_size"]), int(cls["img_size"])
+            if "plant_check" in cfg:
+                plant_checker = PlantChecker.from_bundle(d, cfg["plant_check"], threads)
         if lesion_model is None or classifier is None or not classes:
             raise ValueError("give a bundle_dir, or lesion_model, classifier and classes")
         self.lesion_model, self.classifier, self.classes = lesion_model, classifier, classes
         self.temperature, self.threshold = temperature, threshold
         self.lesion_size, self.cls_size = lesion_size, cls_size
+        self.plant_checker = plant_checker  # None: no plant and health check (older bundles)
 
     def diagnose(self, img: Image.Image, explain: bool = False) -> Diagnosis:
         t = {}
@@ -108,11 +113,18 @@ class EdgePredictor:
         crop_box = roi_box(lesion)
         logits = self.classifier(to_input(img.crop(crop_box), self.cls_size, Image.BICUBIC))
         probs = softmax(np.asarray(logits, np.float32).reshape(1, -1), self.temperature)[0]
-        decision = decide(probs, self.classes, self.threshold, sev.percent)
         t["classify"] = time.perf_counter() - s
+
+        check = None
+        if self.plant_checker is not None:
+            s = time.perf_counter()
+            check = self.plant_checker(img)
+            t["plant_check"] = time.perf_counter() - s
+        decision = combine(probs, self.classes, self.threshold, sev.percent, check)
+        advice = healthy_advice() if decision.status == "healthy" else advice_for(decision.disease, sev.level)
 
         return Diagnosis(
             image=rgb, quality=quality, lesion=lesion, leaf=leaf, severity=sev, boxes=boxes,
-            decision=decision, advice=advice_for(decision.disease, sev.level), crop_box=crop_box,
-            overlay=overlay_masks(rgb, leaf, lesion, boxes), cam_overlay=None, timings=t,
+            decision=decision, advice=advice, crop_box=crop_box,
+            overlay=overlay_masks(rgb, leaf, lesion, boxes), cam_overlay=None, timings=t, plant=check,
         )

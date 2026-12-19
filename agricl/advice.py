@@ -110,3 +110,12 @@ def advice_for(disease: str | None, severity_level: str) -> Advice:
         steps.insert(0, "The disease could not be identified with confidence: show this plant to an expert.")
     note = SEVERITY_ADVICE.get(severity_level, "")
     return Advice(kind, TYPE_NAMES[kind], tuple(steps), note)
+
+
+def healthy_advice() -> Advice:
+    """For a plant the health check found healthy."""
+    return Advice("healthy", "no disease found", (
+        "Keep checking the plant every week, especially the undersides of leaves.",
+        "Water at the base of the plant and keep good air flow between plants.",
+        "If spots, yellowing or wilting appear, take a new photo of the affected part.",
+    ), "")

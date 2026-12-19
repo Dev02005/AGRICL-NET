@@ -45,6 +45,7 @@ def drop_stale_agricl() -> None:
 drop_stale_agricl()
 import agricl  # noqa: E402
 from agricl.demo import DemoPredictor  # noqa: E402
+from agricl.plant_check import PLANTS, title as plant_title  # noqa: E402
 
 if not hasattr(agricl, "_loaded_at"):
     agricl._loaded_at = time.time()
@@ -63,6 +64,8 @@ STATUS = {
     "unknown": ("warning", ":material/help:", "Unknown disease"),
     "uncertain": ("info", ":material/question_mark:", "Uncertain result"),
     "no_disease": ("success", ":material/check_circle:", "No diseased area found"),
+    "healthy": ("success", ":material/eco:", "Healthy"),
+    "unsupported_plant": ("warning", ":material/help:", "Plant not supported"),
 }
 LEVEL_COLOUR = {"Mild": "green", "Moderate": "orange", "Severe": "red", "No leaf": "gray"}
 SOURCES = {"Upload": ":material/upload: Upload", "Camera": ":material/photo_camera: Camera",
@@ -199,8 +202,8 @@ if type(predictor).__name__ == "EdgePredictor":
 
 # ------------------------------------------------------------------- input
 st.title(":material/eco: Plant disease diagnosis")
-st.write("Upload or take a photo of a leaf. AgriCL-Net finds the diseased area, estimates how severe it is, "
-         "names the disease and suggests what to do.")
+st.write("Upload or take a photo of a leaf, fruit or vegetable. AgriCL-Net recognises the plant, checks whether it "
+         "is healthy, finds the diseased area, estimates how severe it is, names the disease and suggests what to do.")
 if problem:
     st.warning(f"**Demo mode: not a real diagnosis.** {problem} The disease names are placeholders and the "
                "diseased area is guessed from colour. Create a model bundle with notebook 05 or 06 to use the "
@@ -209,10 +212,10 @@ if problem:
 source = st.segmented_control("Photo source", list(SOURCES), default="Upload", format_func=SOURCES.get)
 data = None
 if source == "Upload":
-    f = st.file_uploader("Leaf photo", type=["jpg", "jpeg", "png", "webp"])
+    f = st.file_uploader("Plant photo", type=["jpg", "jpeg", "png", "webp"])
     data = f.getvalue() if f else None
 elif source == "Camera":
-    f = st.camera_input("Take a photo of the leaf")
+    f = st.camera_input("Take a photo of the leaf or fruit")
     data = f.getvalue() if f else None
 else:
     paths = example_paths()
@@ -259,6 +262,23 @@ if d.decision.status == "unknown" and not d.demo:
         st.caption("On a private install this photo would be saved for the next learning round; "
                    "this public demo does not store photos.")
 
+if d.plant is not None:
+    if d.plant.plant:
+        st.subheader(f"Plant: {plant_title(d.plant.plant)}", icon=":material/potted_plant:")
+        st.caption(f"{d.plant.confidence * 100:.0f}% sure of the plant. "
+                   f"Chance it is healthy: {d.plant.healthy_probability * 100:.0f}%.")
+    else:
+        st.subheader("Plant: not recognised", icon=":material/potted_plant:")
+        st.caption("Supported plants: " + ", ".join(PLANTS) + ".")
+
+if d.decision.status == "healthy":
+    photo, _ = st.columns(2)
+    photo.image(d.image, caption="Your photo", width="stretch")
+    st.subheader("What to do", icon=":material/tips_and_updates:")
+    st.markdown("\n".join(f"- {s}" for s in d.advice.steps))
+    st.caption(d.advice.disclaimer)
+    st.stop()
+
 left, right = st.columns(2)
 left.image(d.image, caption="Your photo", width="stretch")
 right.image(d.overlay, caption="Green: leaf. Red: diseased area. Yellow boxes: affected regions.", width="stretch")
@@ -275,9 +295,12 @@ st.progress(min(d.severity.percent / 100, 1.0),
 
 info, cam = st.columns(2)
 with info:
-    st.subheader("Most likely diseases", icon=":material/query_stats:")
-    for name, p in d.decision.top3:
-        st.progress(p, text=f"{name}: {p * 100:.0f}%")
+    if d.decision.top3:
+        plant_name = d.plant.plant if d.plant is not None else None
+        title_text = f"Most likely {plant_name} diseases" if plant_name else "Most likely diseases"
+        st.subheader(title_text, icon=":material/query_stats:")
+        for name, p in d.decision.top3:
+            st.progress(min(max(p, 0.0), 1.0), text=f"{name}: {p * 100:.0f}%")
 with cam:
     if d.cam_overlay is not None:
         st.subheader("What the classifier looked at", icon=":material/visibility:")
@@ -299,5 +322,7 @@ with st.expander("Details", icon=":material/list_alt:"):
         "confidence": round(d.decision.confidence, 3),
         "photo_sharpness": round(d.quality.sharpness, 1),
         "photo_brightness": round(d.quality.brightness, 1),
+        "plant_guesses": [(n, round(p, 3)) for n, p in d.plant.top3] if d.plant is not None else None,
+        "healthy_probability": round(d.plant.healthy_probability, 3) if d.plant is not None else None,
         "seconds": {k: round(v, 2) for k, v in d.timings.items()},
     })
