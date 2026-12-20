@@ -292,10 +292,13 @@ left.image(d.image, caption="Your photo", width="stretch")
 right.image(d.overlay, caption="Green: leaf. Red: diseased area. Yellow boxes: affected regions.", width="stretch")
 
 st.subheader(f"Disease: {d.decision.disease or 'not identified'}", icon=":material/biotech:")
-c1, c2 = st.columns(2)
+healthy_area = max(0.0, 100.0 - d.severity.percent)  # the rest of the leaf, so the two add up to 100%
+c1, c2, c3 = st.columns(3)
 c1.metric("Severity", f"{d.severity.percent:.1f}%", help="Diseased area as a share of the leaf area",
           icon=":material/monitoring:", border=True)
-c2.metric("Level", d.severity.level, help="Mild below 20%, Moderate 20-50%, Severe above 50%",
+c2.metric("Healthy area", f"{healthy_area:.1f}%", help="Leaf area with no disease found (100% minus severity)",
+          icon=":material/eco:", border=True)
+c3.metric("Level", d.severity.level, help="Mild below 20%, Moderate 20-50%, Severe above 50%",
           icon=":material/health_and_safety:", border=True)
 st.progress(min(d.severity.percent / 100, 1.0),
             text=f":{LEVEL_COLOUR.get(d.severity.level, 'gray')}[{d.severity.level}] - "
@@ -324,6 +327,7 @@ st.caption(d.advice.disclaimer)
 with st.expander("Details", icon=":material/list_alt:"):
     st.json({
         "severity_percent": round(d.severity.percent, 2),
+        "healthy_area_percent": round(healthy_area, 2),
         "leaf_pixels": d.severity.leaf_pixels,
         "lesion_pixels": d.severity.lesion_pixels,
         "classifier_crop": d.crop_box,
