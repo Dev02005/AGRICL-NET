@@ -8,5 +8,9 @@
     "img_size": 224,
     "classes": "classes.json",
     "calibration": "calibration.json"
+  },
+  "plant_check": {
+    "onnx": "plant_check.onnx",
+    "config": "plant_check.json"
   }
 }
