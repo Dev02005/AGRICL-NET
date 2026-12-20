@@ -1,0 +1,5 @@
+# Never convert line endings in these files
+*.pdf binary
+*.onnx binary
+*.pptx binary
+*.docx binary
