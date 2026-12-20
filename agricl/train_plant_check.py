@@ -77,23 +77,33 @@ class PlantCheckConfig:
 
 
 # ------------------------------------------------------------------ data
-def gather(cfg: PlantCheckConfig) -> list[Item]:
+def list_photos(cfg: PlantCheckConfig) -> list[Item]:
+    """Every source's photo list, capped per (source, plant, healthy, split). File lists only."""
     items = plantseg_items(cfg.plantseg_root)
     for root, fn in ((cfg.plantwild_root, plantwild_items), (cfg.fruits360_root, fruits360_items),
                      (cfg.fresh_root, fresh_items), (cfg.fruitnet_root, fruitnet_items),
                      (cfg.mpd_root, mpd_items)):
         if root:
+            t0 = time.time()
             found = fn(root)
-            print(f"{fn.__name__}: {len(found)} photos from {root}")
+            print(f"{fn.__name__}: {len(found)} photos from {root} ({time.time() - t0:.0f} s)")
             items += found
-    items = cap_items(items, cfg.caps, cfg.seed)
-    if cfg.limit:
-        rng = random.Random(cfg.seed)
-        groups: dict = {}
-        for it in items:
-            groups.setdefault((it.split, it.source), []).append(it)
-        items = [it for g in groups.values() for it in rng.sample(g, min(len(g), cfg.limit))]
-    return items
+    return cap_items(items, cfg.caps, cfg.seed)
+
+
+def apply_limit(items: list[Item], cfg: PlantCheckConfig) -> list[Item]:
+    """Smoke test: at most cfg.limit photos per (split, source)."""
+    if not cfg.limit:
+        return items
+    rng = random.Random(cfg.seed)
+    groups: dict = {}
+    for it in items:
+        groups.setdefault((it.split, it.source), []).append(it)
+    return [it for g in groups.values() for it in rng.sample(g, min(len(g), cfg.limit))]
+
+
+def gather(cfg: PlantCheckConfig) -> list[Item]:
+    return apply_limit(list_photos(cfg), cfg)
 
 
 def _cache_one(it: Item, cache: Path, max_side: int) -> Item | None:
@@ -228,8 +238,9 @@ def by_split(items: list[Item]) -> dict[str, list[Item]]:
     return out
 
 
-def prepare(cfg: PlantCheckConfig) -> dict[str, list[Item]]:
-    items = gather(cfg)
+def prepare(cfg: PlantCheckConfig, items: list[Item] | None = None) -> dict[str, list[Item]]:
+    """items: an already-gathered list (saves listing every source a second time)."""
+    items = gather(cfg) if items is None else items
     print(json.dumps(summary(items), indent=1))
     items = cache_items(items, cfg.cache_dir)
     return by_split(items)

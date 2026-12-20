@@ -1240,12 +1240,11 @@ for plant in sorted(mapping):
     names = sorted(mapping[plant])
     print(f'{plant:12s} {len(names):3d} folders: {", ".join(names[:12])}{" ..." if len(names) > 12 else ""}')
 
-# Healthy and diseased photos per plant, before the smoke-test limit (file lists only, quick)
-from dataclasses import replace
+# Healthy and diseased photos per plant, before the smoke-test limit (file lists only)
 from collections import Counter
 from agricl.plant_check import PLANTS
-from agricl.train_plant_check import gather
-full = gather(replace(cfg, limit=0))
+from agricl.train_plant_check import apply_limit, list_photos
+full = list_photos(cfg)
 h = Counter(it.plant for it in full if it.healthy)
 d = Counter(it.plant for it in full if not it.healthy)
 for p in PLANTS:
@@ -1253,7 +1252,7 @@ for p in PLANTS:
 print('plants with healthy photos:', sum(h[p] > 0 for p in PLANTS), 'of', len(PLANTS),
       '| none:', [p for p in PLANTS if h[p] == 0])
 
-splits = prepare(cfg)
+splits = prepare(cfg, apply_limit(full, cfg))   # reuse the list: no second pass over the files
 print({k: len(v) for k, v in splits.items()})
 """),
     md("## Training examples (Fruits-360 photos are pasted onto new backgrounds)"),

@@ -29,6 +29,7 @@ rot after harvest is not one of the plant diseases the system names.
 
 from __future__ import annotations
 
+import os
 import random
 import re
 import zlib
@@ -91,7 +92,11 @@ def hash_split(key: str, shares: tuple[float, float] = SPLIT_SHARES) -> str:
 
 
 def images_in(folder: Path) -> list[Path]:
-    return sorted(p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTS)
+    # os.scandir knows file vs folder from the directory listing itself, so no extra disk call per
+    # photo: much faster on Kaggle's network-mounted inputs (Fruits-360 alone has 369,000 files).
+    with os.scandir(folder) as entries:
+        return sorted(Path(e.path) for e in entries
+                      if e.is_file() and os.path.splitext(e.name)[1].lower() in IMAGE_EXTS)
 
 
 # ------------------------------------------------------------------ sources
