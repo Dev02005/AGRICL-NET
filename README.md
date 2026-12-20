@@ -41,10 +41,12 @@ LinkNet-ResNet18) copy the large ones and run in ONNX Runtime without PyTorch.
 | Full system on PDSNets | 35.9 points off: the lesion model marks whole regions on soybean and wheat |
 | Unseen-disease photos answered "Unknown" | 12.1% (weak; future work) |
 | Random web photos (`Sample Test 1.pdf`) | 13 of 20 known-disease photos exactly right, 3 more with the right disease on a related plant; healthy leaves not handled |
-| Edge bundle | 28 MB, about 0.12 s per photo on a 4-core CPU (full models: 908 MB, about 12 s) |
+| Plant and health check, 5,251 held-back photos | plant right 85.3%, healthy or diseased right 95.0% |
+| 90 internet photos (`Sample Test 4`) | healthy or diseased judged right 78 of 90; 29 of 46 healthy photos shown as healthy (before: 0) |
+| Edge bundle | 44 MB with the plant check, about 0.3 s per photo on a CPU (full models: 908 MB, about 12 s) |
 
-Project status: about 96% complete. All code is written and tested (83 unit
-tests), notebooks 01 to 08 are trained and evaluated, and the app is live.
+Project status: about 98% complete. All code is written and tested (117 unit
+tests), notebooks 01 to 09 are trained and evaluated, and the app is live.
 
 ## Documents
 
@@ -52,11 +54,18 @@ All in `files/new files/`:
 
 | File | What it is |
 | --- | --- |
+| `Project Documentation.docx` | The documentation in the faculty's required order: title, system architecture, modules, algorithms, DFDs and UML diagrams, implementation, input and expected output, references |
+| `AgriCL-Net Project Presentation.pptx` | The review presentation, 25 slides with speaker notes, in the same order |
 | `Submission Document.docx` | The project report for submission, with the title page; short and plain |
 | `Detailed Document.docx` | The full report with every detail, plus "How the Project Was Built": training settings, how results were measured, problems and fixes, deployment, testing, how to run |
 | `AgriCL-Net Explained Simply.docx` | How the project works, the technologies and the changes from the old plan, in very simple words |
 | `AgriCL-Net presentation.pptx` | The presentation, 12 slides with speaker notes |
 | `Sample Test 1.pdf` | The live app tested with 25 random leaf photos from the internet: each photo, the disease it shows and what the app answered |
+| `Sample Test 2 - Healthy Photos.pdf` | Healthy photos on the app before the plant check: all were given a disease name or Unknown |
+| `Sample Test 3 - Plant and Health Check.pdf` | The plant and health check: held-back accuracy and 15 real photos before and after |
+| `Sample Test 4 - Healthy and Diseased Photos.pdf` | 90 real photos (46 healthy, 44 diseased) before and after, with accuracy and a fix tested offline |
+| `Dataset Options for More Plants.pdf` | Datasets that could add more plants, with sizes and training times |
+| `Practical Plan - Any Plant.pdf` | How the app can give a useful answer for any plant, in four layers |
 | `Further Work.docx` | Limitations found in testing, how to overcome each one, and the recommended order of next steps |
 | `Changes.docx` | Every change from the original plan, with the reason |
 
