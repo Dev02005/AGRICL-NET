@@ -293,7 +293,7 @@ right.image(d.overlay, caption="Green: leaf. Red: diseased area. Yellow boxes: a
 
 st.subheader(f"Disease: {d.decision.disease or 'not identified'}", icon=":material/biotech:")
 healthy_area = max(0.0, 100.0 - d.severity.percent)  # the rest of the leaf, so the two add up to 100%
-c1, c2, c3 = st.columns(3)
+c1, c2, c3 = st.columns([1, 1, 1.3])  # wider Level box so "Moderate" is not cut off
 c1.metric("Severity", f"{d.severity.percent:.1f}%", help="Diseased area as a share of the leaf area",
           icon=":material/monitoring:", border=True)
 c2.metric("Healthy area", f"{healthy_area:.1f}%", help="Leaf area with no disease found (100% minus severity)",

@@ -1156,11 +1156,15 @@ and says "plant not supported" when the plant is not one of the 34.
 | Healthy fruit and vegetables, white background | Fruits-360 (`moltean/fruits`) | CC BY-SA 4.0 |
 | Fresh fruit and vegetables, phone photos | Fresh and Stale Images (`raghavrpotdar/fresh-and-stale-images-of-fruits-and-vegetables`) | CC0 |
 | Good-quality fruit, phone photos | FruitNet (`shashwatwork/fruitnet-indian-fruits-dataset-with-quality`) | CC BY-SA 4.0 |
+| Healthy and diseased leaves of wheat, rice, cabbage, cauliflower, cucumber | Multiple Plant Diseases (`samareshkumar/multipleplantdiseases`) | CC0 |
 
 Images are only used for training here and are not redistributed. The three held-out diseases stay out of
 training, so the "unseen" result shows whether the plant is still recognised on a disease the model never saw.
 
-**Needs:** GPU T4, Internet on, and the three fruit datasets attached with *File > Add input* (search the names
+Multiple Plant Diseases gives wheat its only healthy photos. Its corn, capsicum, potato and tomato folders are
+PlantVillage copies and are not used.
+
+**Needs:** GPU T4, Internet on, and the four Kaggle datasets attached with *File > Add input* (search the names
 in the table). If one is not attached it is downloaded with `kagglehub` (slower). Run once with
 `SMOKE_TEST = True` (a few photos, 1 epoch), then set it to `False` and *Save Version* (about 1 hour).
 """),
@@ -1194,7 +1198,7 @@ if not os.path.exists(f'{PLANTWILD}/trainval.txt'):
         z.extractall(f'{WORK}/data', members=keep)
 print(PLANTWILD, len(glob.glob(f'{PLANTWILD}/images/*')), 'healthy leaf folders')
 """),
-    md("## Fruit datasets (attached inputs, or kagglehub)"),
+    md("## Fruit and leaf datasets (attached inputs, or kagglehub)"),
     code("""
 def dataset_root(slug):
     name = slug.split('/')[1]
@@ -1208,7 +1212,8 @@ def dataset_root(slug):
 FRUITS360 = dataset_root('moltean/fruits')
 FRESH = dataset_root('raghavrpotdar/fresh-and-stale-images-of-fruits-and-vegetables')
 FRUITNET = dataset_root('shashwatwork/fruitnet-indian-fruits-dataset-with-quality')
-print(FRUITS360, FRESH, FRUITNET, sep='\\n')
+MPD = dataset_root('samareshkumar/multipleplantdiseases')
+print(FRUITS360, FRESH, FRUITNET, MPD, sep='\\n')
 """),
     md("""
 ## Photo lists, and a check of the folder name -> plant mapping
@@ -1222,7 +1227,7 @@ from agricl.train_plant_check import PlantCheckConfig, prepare
 
 cfg = PlantCheckConfig(
     out_dir=OUT, plantseg_root=DATA, plantwild_root=PLANTWILD, fruits360_root=FRUITS360,
-    fresh_root=FRESH, fruitnet_root=FRUITNET, cache_dir=f'{WORK}/plant-check-cache',
+    fresh_root=FRESH, fruitnet_root=FRUITNET, mpd_root=MPD, cache_dir=f'{WORK}/plant-check-cache',
     batch_size=BATCH, epochs=1 if SMOKE_TEST else EPOCHS, limit=30 if SMOKE_TEST else 0,
 )
 mapping = defaultdict(set)
@@ -1234,6 +1239,19 @@ for root in (FRUITS360, FRESH, FRUITNET):
 for plant in sorted(mapping):
     names = sorted(mapping[plant])
     print(f'{plant:12s} {len(names):3d} folders: {", ".join(names[:12])}{" ..." if len(names) > 12 else ""}')
+
+# Healthy and diseased photos per plant, before the smoke-test limit (file lists only, quick)
+from dataclasses import replace
+from collections import Counter
+from agricl.plant_check import PLANTS
+from agricl.train_plant_check import gather
+full = gather(replace(cfg, limit=0))
+h = Counter(it.plant for it in full if it.healthy)
+d = Counter(it.plant for it in full if not it.healthy)
+for p in PLANTS:
+    print(f'{p:12s} healthy {h[p]:5d}  diseased {d[p]:5d}')
+print('plants with healthy photos:', sum(h[p] > 0 for p in PLANTS), 'of', len(PLANTS),
+      '| none:', [p for p in PLANTS if h[p] == 0])
 
 splits = prepare(cfg)
 print({k: len(v) for k, v in splits.items()})

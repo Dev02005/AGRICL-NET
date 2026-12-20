@@ -17,6 +17,12 @@ Sources (layouts checked 2026-12-08):
              raghavrpotdar/...): fresh_<name>/ folders; stale ones are skipped. CC0.
   fruitnet   FruitNet (kaggle shashwatwork/fruitnet-indian-fruits-dataset-with-quality):
              "Good Quality_Fruits/<Fruit>_Good/"; bad and mixed ones are skipped. CC BY-SA 4.0.
+  mpd        Multiple Plant Diseases (kaggle samareshkumar/multipleplantdiseases, checked
+             2026-12-20): leaf folders "dataset/<Plant>___<Class>" ("Chili__healthy" has
+             two underscores). Only MPD_PLANTS are used, healthy and diseased, so the
+             source is not "always healthy". Its corn, capsicum, potato and tomato folders
+             are PlantVillage copies and are skipped; bottle gourd, chili, onion and pea
+             are not among the 34 plants. CC0. Gives wheat its only healthy photos.
 Stale, bad-quality and rotten fruit is skipped rather than called "diseased":
 rot after harvest is not one of the plant diseases the system names.
 """
@@ -52,6 +58,10 @@ FRUIT_WORDS = {
 # Names whose first word would give the wrong plant; these folders are left out.
 SKIP_NAMES = ("potato sweet", "sweet potato", "pepper chili", "chili pepper", "pepino", "kumquat")
 SPLIT_SHARES = (0.8, 0.1)  # train, val; the rest is test (sources without their own split)
+# Multiple Plant Diseases: plants used (folder plant name -> PlantSeg plant).
+MPD_PLANTS = {"cabbage": "cabbage", "cauliflower": "cauliflower", "cucumber": "cucumber", "rice": "rice",
+              "wheat": "wheat"}
+MPD_HEALTHY = {"healthy", "healthy leaf", "fresh leaf"}  # class names meaning a healthy leaf
 
 
 @dataclass(frozen=True)
@@ -155,17 +165,31 @@ def fruitnet_items(root: str | Path) -> list[Item]:
     return out
 
 
+def mpd_items(root: str | Path) -> list[Item]:
+    """Leaf folders "<Plant>___<Class>" of the MPD_PLANTS, healthy and diseased."""
+    out = []
+    for folder in sorted(p for p in Path(root).rglob("*__*") if p.is_dir()):
+        plant_name, _, cls = folder.name.partition("__")
+        plant = MPD_PLANTS.get(plant_name.replace("_", " ").strip().lower())
+        if plant is None:
+            continue
+        healthy = cls.strip("_").replace("_", " ").strip().lower() in MPD_HEALTHY
+        out += [Item(img, plant, healthy, "mpd", hash_split(f"{folder.name}/{img.name}"))
+                for img in images_in(folder)]
+    return out
+
+
 # ------------------------------------------------------------- balancing
 def cap_items(items: list[Item], caps: dict[str, dict[str, int]], seed: int = 0) -> list[Item]:
-    """Keep at most caps[source][split] photos per (source, plant, split), chosen at random
-    but spread over the folders (so one apple variety does not crowd out the rest).
-    Sources not in caps are kept whole."""
+    """Keep at most caps[source][split] photos per (source, plant, healthy, split), chosen at
+    random but spread over the folders (so one apple variety, or one disease, does not crowd
+    out the rest). Sources not in caps are kept whole."""
     groups: dict[tuple, list[Item]] = defaultdict(list)
     for it in items:
-        groups[(it.source, it.plant, it.split)].append(it)
+        groups[(it.source, it.plant, it.healthy, it.split)].append(it)
     rng = random.Random(seed)
     out = []
-    for (source, _, split), group in sorted(groups.items(), key=lambda kv: kv[0]):
+    for (source, _, _, split), group in sorted(groups.items(), key=lambda kv: kv[0]):
         cap = caps.get(source, {}).get(split)
         if cap is None or len(group) <= cap:
             out += group

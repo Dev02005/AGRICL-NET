@@ -7,7 +7,7 @@ import pytest
 from PIL import Image
 
 from agricl.data.healthy import (Item, cap_items, fresh_items, fruit_plant, fruitnet_items, fruits360_items,
-                                 hash_split, plantwild_items)
+                                 hash_split, mpd_items, plantwild_items)
 from agricl.edge import EdgePredictor
 from agricl.plant_check import (LABELS, OTHER, PLANTS, PlantCheck, PlantChecker, combine, plant_of_disease,
                                 read_logits, restrict_to_plant)
@@ -206,6 +206,26 @@ def test_fruit_sources(tmp_path):
     touch_images(net / "Mixed Qualit_Fruits" / "Banana_Good", 2)
     items = fruitnet_items(tmp_path / "net")
     assert len(items) == 2 and all(it.plant == "banana" and it.healthy for it in items)
+
+
+def test_mpd_items_keeps_our_plants_healthy_and_diseased(tmp_path):
+    root = tmp_path / "mpd" / "dataset"
+    for name in ("Wheat___healthy", "Wheat___brown_rust", "Cucumber___Healthy_leaf", "Rice___Healthy",
+                 "Tomato___healthy", "Corn___Common_rust", "Bottle_gourd___fresh_leaf", "Chili__healthy",
+                 "Onion___Healthy"):
+        touch_images(root / name, 2)
+    items = mpd_items(tmp_path / "mpd")
+    got = sorted({(it.plant, it.healthy) for it in items})
+    assert got == [("cucumber", True), ("rice", True), ("wheat", False), ("wheat", True)]
+    assert len(items) == 8 and {it.source for it in items} == {"mpd"}
+    assert {it.split for it in items} <= {"train", "val", "test"}
+
+
+def test_cap_items_caps_healthy_and_diseased_separately():
+    items = [Item(Path(f"/w/{h}/{i}.jpg"), "wheat", h == "ok", "mpd", "train") for h in ("ok", "rust")
+             for i in range(50)]
+    out = cap_items(items, {"mpd": {"train": 20}})
+    assert sum(it.healthy for it in out) == 20 and sum(not it.healthy for it in out) == 20
 
 
 def test_cap_items_spreads_over_folders():

@@ -34,16 +34,17 @@ from torchvision import transforms as T
 from torchvision.transforms import InterpolationMode
 
 from .calibration import fit_temperature, softmax, threshold_at_tpr, topk_accuracy
-from .data.healthy import (Item, cap_items, fresh_items, fruitnet_items, fruits360_items, plantseg_items,
-                           plantwild_items, summary)
+from .data.healthy import (Item, cap_items, fresh_items, fruitnet_items, fruits360_items, mpd_items,
+                           plantseg_items, plantwild_items, summary)
 from .data.lesion_dataset import MEAN, STD
 from .models.classifier import MOBILENET_V3, build_classifier
 from .plant_check import LABELS, OTHER
 
-DEFAULT_CAPS = {  # photos per (source, plant, split)
+DEFAULT_CAPS = {  # photos per (source, plant, healthy, split)
     "fruits360": {"train": 150, "val": 20, "test": 40},
     "fresh": {"train": 300, "val": 40, "test": 60},
     "fruitnet": {"train": 300, "val": 40, "test": 60},
+    "mpd": {"train": 400, "val": 50, "test": 80},
 }
 
 
@@ -55,6 +56,7 @@ class PlantCheckConfig:
     fruits360_root: str = ""
     fresh_root: str = ""
     fruitnet_root: str = ""
+    mpd_root: str = ""  # Multiple Plant Diseases: healthy wheat, rice, cabbage, cauliflower, cucumber leaves
     cache_dir: str = "/tmp/plant-check-cache"  # resized copies of every photo
     model_name: str = MOBILENET_V3
     img_size: int = 224
@@ -78,7 +80,8 @@ class PlantCheckConfig:
 def gather(cfg: PlantCheckConfig) -> list[Item]:
     items = plantseg_items(cfg.plantseg_root)
     for root, fn in ((cfg.plantwild_root, plantwild_items), (cfg.fruits360_root, fruits360_items),
-                     (cfg.fresh_root, fresh_items), (cfg.fruitnet_root, fruitnet_items)):
+                     (cfg.fresh_root, fresh_items), (cfg.fruitnet_root, fruitnet_items),
+                     (cfg.mpd_root, mpd_items)):
         if root:
             found = fn(root)
             print(f"{fn.__name__}: {len(found)} photos from {root}")
