@@ -63,7 +63,7 @@ All in `files/new files/`:
 | `Sample Test 1.pdf` | The live app tested with 25 random leaf photos from the internet: each photo, the disease it shows and what the app answered |
 | `Sample Test 2 - Healthy Photos.pdf` | Healthy photos on the app before the plant check: all were given a disease name or Unknown |
 | `Sample Test 3 - Plant and Health Check.pdf` | The plant and health check: held-back accuracy and 15 real photos before and after |
-| `Sample Test 4 - Healthy and Diseased Photos.pdf` | 90 real photos (46 healthy, 44 diseased) before and after, with accuracy and a fix tested offline |
+| `Sample Test 4 - Healthy and Diseased Photos.pdf` | 90 real photos (46 healthy, 44 diseased) before and after, with accuracy and the fix now in the app |
 | `Dataset Options for More Plants.pdf` | Datasets that could add more plants, with sizes and training times |
 | `Practical Plan - Any Plant.pdf` | How the app can give a useful answer for any plant, in four layers |
 | `Further Work.docx` | Limitations found in testing, how to overcome each one, and the recommended order of next steps |

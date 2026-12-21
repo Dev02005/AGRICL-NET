@@ -45,7 +45,7 @@ def drop_stale_agricl() -> None:
 drop_stale_agricl()
 import agricl  # noqa: E402
 from agricl.demo import DemoPredictor  # noqa: E402
-from agricl.plant_check import PLANTS, title as plant_title  # noqa: E402
+from agricl.plant_check import PLANTS, plant_of_disease, title as plant_title  # noqa: E402
 
 if not hasattr(agricl, "_loaded_at"):
     agricl._loaded_at = time.time()
@@ -275,6 +275,11 @@ if d.plant is not None:
         st.subheader(f"Plant: {plant_title(d.plant.plant)}", icon=":material/potted_plant:")
         st.caption(f"{d.plant.confidence * 100:.0f}% sure of the plant. "
                    f"Chance it is healthy: {d.plant.healthy_probability * 100:.0f}%.")
+    elif d.decision.disease and plant_of_disease(d.decision.disease):
+        # the plant check was unsure, but the disease model found a confident disease: name its plant
+        st.subheader(f"Plant: {plant_title(plant_of_disease(d.decision.disease))}", icon=":material/potted_plant:")
+        st.caption(f"Taken from the disease found; the plant check was only {d.plant.confidence * 100:.0f}% sure "
+                   f"of the plant. Chance it is healthy: {d.plant.healthy_probability * 100:.0f}%.")
     else:
         st.subheader("Plant: not recognised", icon=":material/potted_plant:")
         st.caption("Supported plants: " + ", ".join(PLANTS) + ".")

@@ -75,8 +75,18 @@ def test_combine_statuses():
     names = ["apple scab", "tomato late blight", "potato late blight"]
     probs = np.array([0.05, 0.85, 0.10])
     assert combine(probs, names, 0.3, 10.0, None).disease == "tomato late blight"  # no check: as before
+    # plant not recognised, but lesions and a confident disease: keep the disease
     d = combine(probs, names, 0.3, 10.0, check(None, False))
+    assert d.status == "disease" and d.disease == "tomato late blight"
+    # plant not recognised and the disease model is not confident: plant not supported
+    d = combine(probs, names, 0.9, 10.0, check(None, False))
     assert d.status == "unsupported_plant" and d.disease is None and d.top3 == []
+    # plant not recognised and no lesions: plant not supported, not "uncertain"
+    d = combine(probs, names, 0.3, 0.1, check(None, False))
+    assert d.status == "unsupported_plant"
+    # plant not recognised but judged healthy: never a disease name
+    d = combine(probs, names, 0.3, 10.0, check(None, True))
+    assert d.status == "unsupported_plant" and d.disease is None
     d = combine(probs, names, 0.3, 10.0, check("apple", True))
     assert d.status == "healthy" and d.disease is None and "apple" in d.message
     # potato leaf: tomato late blight must not be named, and confidence 0.10 is below the threshold

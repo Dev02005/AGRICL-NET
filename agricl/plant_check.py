@@ -96,6 +96,13 @@ def combine(probs: np.ndarray, class_names: list[str], threshold: float, lesion_
     if check is None:
         return decide(probs, class_names, threshold, lesion_share)
     if check.plant is None:
+        # The plant check is unsure of the plant. If it does not think the photo is healthy and the disease
+        # model is confident about lesions it found, keep that disease: on 90 internet photos (Sample Test 4)
+        # this gave back 4 right disease names for 1 more false alarm on a healthy photo.
+        if not check.healthy:
+            d = decide(probs, class_names, threshold, lesion_share)
+            if d.status == "disease":
+                return d
         return Decision("unsupported_plant", None, check.confidence, [], MESSAGES["unsupported_plant"])
     if check.healthy:
         return Decision("healthy", None, check.healthy_probability, [],
