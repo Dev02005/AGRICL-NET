@@ -80,6 +80,16 @@ st.markdown("""
 <style>
 [data-testid="stStatusWidget"] { visibility: hidden; }
 img { max-width: 100%; height: auto; }
+/* Result boxes (Severity, Healthy area, Level): when the boxes get narrow (sidebar open on a small
+   screen), shrink the value to fit its box and let the label wrap, instead of cutting them to "Mode...". */
+[data-testid="stMetric"] { container-type: inline-size; height: 100%; }
+[data-testid="stElementContainer"]:has(> [data-testid="stMetric"]) { flex: 1 1 auto; }  /* same height boxes */
+[data-testid="stMetricValue"] { font-size: clamp(1.05rem, 17cqi, 2.25rem); }
+[data-testid="stMetricValue"] *, [data-testid="stMetricLabel"] * { overflow: visible !important;
+  text-overflow: clip !important; }
+[data-testid="stMetricLabel"] * { white-space: normal !important; word-break: normal !important;
+  overflow-wrap: normal !important; }
+@container (max-width: 150px) { [data-testid="stMetricLabel"] span:has([data-testid="stMetricIcon"]) { display: none; } }
 @media (max-width: 640px) {
   [data-testid="stMainBlockContainer"], .block-container { padding: 1rem 0.75rem 3rem 0.75rem; }
   h1 { font-size: 1.6rem !important; }
