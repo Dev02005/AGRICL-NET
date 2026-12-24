@@ -120,7 +120,9 @@ def test_train_resume_and_compare(tmp_path):
     assert [h["epoch"] for h in hist] == [0, 1, 2, 3]
     res = compare(cfg, s, {"old": (Tiny(), 32), "new": (model, 32)})
     assert res["new"]["test_seen"]["images"] == res["new"]["unseen"]["images"] == 1
-    assert res["new"]["healthy_test"]["images"] == 2
+    assert res["new"]["healthy_test"]["images"] == 2 and "unseen_no_copies" not in res["new"]
+    res = compare(cfg, s, {"new": (model, 32)}, copied={"p6.png"})  # p6 is the only seen test photo
+    assert res["new"]["test_seen_no_copies"]["images"] == 0 and res["new"]["unseen_no_copies"]["images"] == 1
 
 
 def test_time_limit_stops_after_an_epoch(tmp_path):

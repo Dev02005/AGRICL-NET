@@ -1345,12 +1345,11 @@ The lesion model of notebook 01 reaches Dice 0.758 on seen and 0.751 on unseen d
 The three held-out diseases stay out of training and model selection. At the end the **old and the new model are
 scored on the same test photos**. Healthy photos are reported separately and never counted in a Dice average.
 
-Healthy photos: PlantWild v1 (CC BY-NC-ND 4.0), Fresh and Stale Images (CC0), FruitNet (CC BY-SA 4.0) and Multiple
-Plant Diseases (CC0). They are only used for training and are not redistributed.
+It trains on **our own combined dataset** (notebook 11): PlantSeg's marked photos without the copies of test photos,
+plus healthy photos from the other sources. Notebook 01 did train on those copies, so its own score is slightly
+flattered on them; the comparison below also gives the scores without them.
 
-**Needs:** GPU T4 x2, Internet on, and *File > Add input*: the output of **notebook 01**, plus the Kaggle datasets
-`raghavrpotdar/fresh-and-stale-images-of-fruits-and-vegetables`,
-`shashwatwork/fruitnet-indian-fruits-dataset-with-quality` and `samareshkumar/multipleplantdiseases`.
+**Needs:** GPU T4 x2, Internet on, and *File > Add input > Notebook Output*: **notebook 01** and **notebook 11**.
 Run once with `SMOKE_TEST = True`; it prints how long the real run will take.
 """),
     md("## Settings"),
@@ -1362,7 +1361,8 @@ EPOCHS = 20
 MAX_HOURS = 8.0     # stops cleanly after the epoch that passes this (Kaggle sessions end at 12 hours)
 SMOKE_TEST = True   # True: 40 photos per split, 1 epoch. Set False for the real run.
 """),
-    *SETUP,
+    *BASE_SETUP[:-2],
+    *SAM2_SETUP,
     code("""
 !pip -q install timm
 V1 = f"{DRIVE}/runs/lesion_sam2unet_{SIZE}_352/best.pt"
@@ -1371,65 +1371,31 @@ RUN = f'lesion_v2_{SIZE}_{IMG_SIZE}' + ('_smoke' if SMOKE_TEST else '')
 OUT = f'{DRIVE}/runs/{RUN}'
 print('results ->', OUT)
 """),
-    md("## PlantWild v1: healthy leaves only"),
+    md("## Our combined dataset (notebook 11), and smaller copies of the training photos"),
     code("""
 import zipfile
-from agricl.plant_check import PLANTS
-PW_ZIP = f'{CACHE}/plantwild.zip'
-if not os.path.exists(PW_ZIP):
-    !wget -q --show-progress -O "{PW_ZIP}" "https://huggingface.co/datasets/uqtwei2/PlantWild/resolve/main/plantwild.zip"
-PLANTWILD = f'{WORK}/data/plantwild'
-if not os.path.exists(f'{PLANTWILD}/trainval.txt'):
-    with zipfile.ZipFile(PW_ZIP) as z:
-        keep = [n for n in z.namelist()
-                if n == 'plantwild/trainval.txt'
-                or (n.startswith('plantwild/images/') and n.split('/')[2].endswith(' leaf')
-                    and n.split('/')[2][:-5] in PLANTS)]
-        z.extractall(f'{WORK}/data', members=keep)
-print(PLANTWILD, len(glob.glob(f'{PLANTWILD}/images/*')), 'healthy leaf folders')
-"""),
-    md("## Healthy photos (a limited number per plant), and smaller copies of the training photos"),
-    code("""
-from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from agricl.train_plant_check import PlantCheckConfig, cache_items, list_photos
+from agricl.data.combined import copied_photos, lesion_splits
 from agricl.data.plantseg import resized_copy
-from agricl.train_lesion_v2 import V2Config, build_splits, compare, load_model, total_loss, train
+from agricl.train_lesion_v2 import V2Config, compare, load_model, total_loss, train
 
-def dataset_root(slug):
-    name = slug.split('/')[1]
-    for pat in (f'/kaggle/input/{name}', f'/kaggle/input/*/{name}', f'/kaggle/input/*/*/{name}', f'/kaggle/input/*/*/*/{name}'):
-        hits = [p for p in glob.glob(pat) if os.path.isdir(p)]
-        if hits:
-            return hits[0]
-    import kagglehub
-    return kagglehub.dataset_download(slug)
-
-caps = {'plantwild': {'train': 60, 'val': 8, 'test': 10}, 'fresh': {'train': 80, 'val': 10, 'test': 15},
-        'fruitnet': {'train': 80, 'val': 10, 'test': 15}, 'mpd': {'train': 100, 'val': 10, 'test': 15}}
-listing = PlantCheckConfig(
-    out_dir=OUT, plantseg_root=DATA, plantwild_root=PLANTWILD,
-    fresh_root=dataset_root('raghavrpotdar/fresh-and-stale-images-of-fruits-and-vegetables'),
-    fruitnet_root=dataset_root('shashwatwork/fruitnet-indian-fruits-dataset-with-quality'),
-    mpd_root=dataset_root('samareshkumar/multipleplantdiseases'), caps=caps)
-healthy = [it for it in list_photos(listing) if it.healthy]
-print(sorted(Counter((it.split, it.source) for it in healthy).items()))
+DATA = f'{WORK}/data/agricl_dataset'
+if not os.path.exists(f'{DATA}/dataset.csv'):
+    found = sorted(glob.glob('/kaggle/input/**/agricl_dataset.zip', recursive=True))
+    assert found, 'attach the output of notebook 11 (File > Add input > Notebook Output)'
+    with zipfile.ZipFile(found[0]) as z:
+        z.extractall(DATA)
 
 cfg = V2Config(
     data_root=DATA, out_dir=OUT, repo_dir=SAM2UNET, size=SIZE, checkpoint=CKPT, warm_start=V1,
     img_size=IMG_SIZE, batch_size=BATCH, epochs=1 if SMOKE_TEST else EPOCHS, max_hours=MAX_HOURS,
     limit=40 if SMOKE_TEST else 0, workers=os.cpu_count())
-splits = build_splits(cfg, healthy)
-kept = {p for k in ('healthy_train', 'healthy_val', 'healthy_test') for p in splits[k]}
-cached = {it.path: c.path for it in healthy if it.path in kept
-          for c in cache_items([it], f'{WORK}/healthy-cache', max_side=1024, workers=1)}
-for k in ('healthy_train', 'healthy_val', 'healthy_test'):
-    splits[k] = [cached[p] for p in splits[k] if p in cached]
+FULL_TRAIN = len(lesion_splits(DATA)['train'])
+splits = lesion_splits(DATA, limit=cfg.limit)
 parts = [splits['train'][i::8] for i in range(8)]   # training photos only: test photos keep their full size
 with ThreadPoolExecutor(8) as ex:
-    splits['train'] = [r for part in ex.map(lambda p: resized_copy(p, f'{WORK}/plantseg-1024', 1024), parts) for r in part]
-FULL_TRAIN = sum(r.split == 'train' for r in build_splits(V2Config(DATA, OUT))['train'])
-print({k: len(v) for k, v in splits.items()}, '| diseased training photos in the real run:', FULL_TRAIN)
+    splits['train'] = [r for part in ex.map(lambda p: resized_copy(p, f'{WORK}/train-1024', 1024), parts) for r in part]
+print({k: len(v) for k, v in splits.items()}, '| marked training photos in the real run:', FULL_TRAIN)
 """),
     md("## Model check: real steps at full size (memory, and how long the real run will take)"),
     code("""
@@ -1462,6 +1428,7 @@ model = train(cfg, splits)
     md("""
 ## Old model against new model, on the same test photos
 
+* `_no_copies` leaves out test photos that had a copy in PlantSeg's training part (the old model trained on those).
 * `mean_dice` is the number in all our documents: lesion pixels only, averaged over the photos.
 * `pooled_dice` counts all pixels together; `with_background` also averages in the easy background, as papers
   that average over classes do. Always name which one is quoted.
@@ -1471,10 +1438,13 @@ model = train(cfg, splits)
     code("""
 del model
 torch.cuda.empty_cache()
-results = compare(cfg, splits, {'v1_352': (load_model(cfg, V1), 352), 'v2_512': (load_model(cfg, f'{OUT}/best.pt'), IMG_SIZE)})
-for split in ('test_seen', 'unseen'):
+results = compare(cfg, splits, {'v1_352': (load_model(cfg, V1), 352), 'v2_512': (load_model(cfg, f'{OUT}/best.pt'), IMG_SIZE)},
+                  copied=copied_photos(DATA))
+for split in ('test_seen', 'test_seen_no_copies', 'unseen', 'unseen_no_copies'):
+    if not results['v2_512'].get(split, {}).get('images'):
+        continue
     old, new = results['v1_352'][split], results['v2_512'][split]
-    print(f"{split:10s} mean Dice {old['mean_dice']:.3f} -> {new['mean_dice']:.3f} | pooled {old['pooled_dice']:.3f} -> "
+    print(f"{split:20s} mean Dice {old['mean_dice']:.3f} -> {new['mean_dice']:.3f} | pooled {old['pooled_dice']:.3f} -> "
           f"{new['pooled_dice']:.3f} | with background {old['with_background']:.3f} -> {new['with_background']:.3f}")
     for g in new['by_lesion_size']:
         o, n = old['by_lesion_size'][g], new['by_lesion_size'][g]
@@ -1507,5 +1477,135 @@ plt.tight_layout(); plt.savefig(f'{OUT}/examples.png', dpi=100); plt.show()
 * `runs/lesion_v2_l_512/best.pt` is the new model and `results.json` holds the comparison.
 * The live app uses the small LinkNet model. It only improves after the student is distilled again from this model
   (notebook 06).
+"""),
+])
+
+# ------------------------------------------------- 11: our own combined dataset
+write("11_combined_dataset.ipynb", [
+    md("""
+# AgriCL-Net, step 11: our own combined dataset
+
+Takes the photos and fields we need from seven public datasets and writes **one dataset**: one folder of photos and
+one table (`dataset.csv`) with the same fields for every photo.
+
+| Source | What we take | Marked disease area |
+| --- | --- | --- |
+| PlantSeg v7 | diseased leaves and fruit, 34 plants | yes |
+| PDSNets | 240 photos of the three held-out diseases, testing only | yes, and the leaf |
+| PlantWild v1 | healthy leaves | healthy: nothing to mark |
+| Fruits-360 | healthy fruit and vegetables | healthy: nothing to mark |
+| Fresh and Stale Images | fresh fruit and vegetables | healthy: nothing to mark |
+| FruitNet | good-quality fruit | healthy: nothing to mark |
+| Multiple Plant Diseases | healthy and diseased leaves of 5 crops | healthy ones only |
+
+**Fields:** photo, mask, leaf mask, plant, disease, healthy or diseased, lesion marks (yes / healthy / no), lesion
+percent, split, source, original file, link, licence, size.
+
+**Cleaning:** unreadable files are left out, the number of photos per plant is limited so no source crowds out the
+rest, and copies of the same photo are removed. Test photos and the three held-out diseases always stay out of training.
+
+**Needs:** Internet on, **no GPU**. Attach with *File > Add input*: `moltean/fruits`,
+`raghavrpotdar/fresh-and-stale-images-of-fruits-and-vegetables`,
+`shashwatwork/fruitnet-indian-fruits-dataset-with-quality`, `samareshkumar/multipleplantdiseases`,
+`alexzcheny/testdataset`. Keep this notebook **private**: PlantWild's licence does not allow sharing changed copies.
+"""),
+    md("## Settings"),
+    code("""
+SMOKE_TEST = True   # True: 40 photos per source and split. Set False for the whole dataset.
+"""),
+    *BASE_SETUP[2:],
+    md("## PlantWild v1: healthy leaves only"),
+    code("""
+import zipfile
+from agricl.plant_check import PLANTS
+PW_ZIP = f'{CACHE}/plantwild.zip'
+if not os.path.exists(PW_ZIP):
+    !wget -q --show-progress -O "{PW_ZIP}" "https://huggingface.co/datasets/uqtwei2/PlantWild/resolve/main/plantwild.zip"
+PLANTWILD = f'{WORK}/data/plantwild'
+if not os.path.exists(f'{PLANTWILD}/trainval.txt'):
+    with zipfile.ZipFile(PW_ZIP) as z:
+        keep = [n for n in z.namelist()
+                if n == 'plantwild/trainval.txt'
+                or (n.startswith('plantwild/images/') and n.split('/')[2].endswith(' leaf')
+                    and n.split('/')[2][:-5] in PLANTS)]
+        z.extractall(f'{WORK}/data', members=keep)
+print(PLANTWILD, len(glob.glob(f'{PLANTWILD}/images/*')), 'healthy leaf folders')
+"""),
+    md("## Collect the photos"),
+    code("""
+import random
+from collections import Counter, defaultdict
+from agricl.data import pdsnets
+from agricl.data.combined import build, item_photos, load_rows, pdsnets_photos, plantseg_photos
+from agricl.train_plant_check import PlantCheckConfig, list_photos
+
+def dataset_root(slug):
+    name = slug.split('/')[1]
+    for pat in (f'/kaggle/input/{name}', f'/kaggle/input/*/{name}', f'/kaggle/input/*/*/{name}', f'/kaggle/input/*/*/*/{name}'):
+        hits = [p for p in glob.glob(pat) if os.path.isdir(p)]
+        if hits:
+            return hits[0]
+    import kagglehub
+    return kagglehub.dataset_download(slug)
+
+listing = PlantCheckConfig(   # the same photos per plant as the plant and health check
+    out_dir='', plantseg_root=DATA, plantwild_root=PLANTWILD, fruits360_root=dataset_root('moltean/fruits'),
+    fresh_root=dataset_root('raghavrpotdar/fresh-and-stale-images-of-fruits-and-vegetables'),
+    fruitnet_root=dataset_root('shashwatwork/fruitnet-indian-fruits-dataset-with-quality'),
+    mpd_root=dataset_root('samareshkumar/multipleplantdiseases'))
+photos = (plantseg_photos(DATA) + pdsnets_photos(pdsnets.find_root(dataset_root('alexzcheny/testdataset')))
+          + item_photos(list_photos(listing)))
+print('collected:', dict(Counter(p.source for p in photos)))
+assert len({p.source for p in photos}) == 7, 'a source is missing'
+if SMOKE_TEST:
+    groups = defaultdict(list)
+    for p in photos:
+        groups[p.source, p.split].append(p)
+    photos = [p for g in groups.values() for p in random.Random(0).sample(g, min(40, len(g)))]
+"""),
+    md("## Build: remove copies, write the photos, masks and the table"),
+    code("""
+import json, shutil
+ROOT = f'{WORK}/agricl_dataset'
+shutil.rmtree(ROOT, ignore_errors=True)
+summary = build(photos, ROOT, max_side=1024, workers=8)
+print(json.dumps(summary, indent=1))
+"""),
+    md("## Check: examples from every source, and the mask on top"),
+    code("""
+import matplotlib.pyplot as plt, numpy as np
+from PIL import Image
+rows = load_rows(ROOT)
+assert len(os.listdir(f'{ROOT}/images')) == len(rows)
+sources = sorted({r['source'] for r in rows})
+fig, axes = plt.subplots(len(sources), 6, figsize=(15, 2.7 * len(sources)))
+for line, src in zip(axes, sources):
+    mine = [r for r in rows if r['source'] == src]
+    for ax in line: ax.axis('off')
+    for ax, r in zip(line, random.Random(1).sample(mine, min(6, len(mine)))):
+        img = np.asarray(Image.open(f"{ROOT}/{r['image']}").convert('RGB')).copy()
+        if r['mask']:
+            m = np.asarray(Image.open(f"{ROOT}/{r['mask']}")) > 0
+            img[m] = img[m] // 2 + np.array([127, 0, 0], np.uint8)
+        ax.imshow(img); ax.set_title(f"{src} {r['split']}\\n{r['plant']}, {r['disease'] or 'healthy'}"[:60], fontsize=7)
+plt.tight_layout(); plt.savefig(f'{ROOT}/examples.png', dpi=100); plt.show()
+"""),
+    md("## Save as one file"),
+    code("""
+OUT = f'{DRIVE}/dataset' + ('_smoke' if SMOKE_TEST else '')
+os.makedirs(OUT, exist_ok=True)
+with zipfile.ZipFile(f'{OUT}/agricl_dataset.zip', 'w', zipfile.ZIP_STORED) as z:   # photos are already compressed
+    for folder, _, files in os.walk(ROOT):
+        for f in files:
+            path = os.path.join(folder, f)
+            z.write(path, os.path.relpath(path, ROOT))
+for f in ('dataset.csv', 'summary.json', 'examples.png'):
+    shutil.copy(f'{ROOT}/{f}', OUT)
+print(OUT, round(os.path.getsize(f'{OUT}/agricl_dataset.zip') / 2**30, 2), 'GB')
+"""),
+    md("""
+## Next
+* Smoke test passed? Set `SMOKE_TEST = False` and *Save Version* (no GPU needed).
+* Attach this notebook's output to notebook 10 to train the lesion model on the combined dataset.
 """),
 ])

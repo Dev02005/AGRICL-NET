@@ -258,8 +258,10 @@ def dice_report(rows: list[dict]) -> dict:
             "by_lesion_size": groups}
 
 
-def compare(cfg: V2Config, splits: dict, models: dict[str, tuple[torch.nn.Module, int]]) -> dict:
-    """models: name -> (model, input size). Same photos, full resolution, for every model."""
+def compare(cfg: V2Config, splits: dict, models: dict[str, tuple[torch.nn.Module, int]],
+            copied: set[str] = frozenset()) -> dict:
+    """models: name -> (model, input size). Same photos, full resolution, for every model.
+    copied: test photos that notebook 01 also had in training; "<split>_no_copies" leaves them out."""
     device = "cuda" if torch.cuda.is_available() else "cpu"
     out = Path(cfg.out_dir)
     results = {}
@@ -269,6 +271,8 @@ def compare(cfg: V2Config, splits: dict, models: dict[str, tuple[torch.nn.Module
         for split in ("test_seen", "unseen"):
             _, rows = evaluate(model, splits[split], size, device, full_res=True)
             res[split] = dice_report(rows)
+            if copied:
+                res[f"{split}_no_copies"] = dice_report([r for r in rows if r["image"] not in copied])
             (out / f"{name}_{split}_rows.json").write_text(json.dumps(rows))
         marked = np.array(healthy_marked(model, splits["healthy_test"], size, device))
         if len(marked):
