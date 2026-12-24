@@ -1341,6 +1341,9 @@ The lesion model of notebook 01 reaches Dice 0.758 on seen and 0.751 on unseen d
 | Small-lesion photos | as often as the others | more often |
 | Healthy photos | none | 1 in 5, with an empty mask |
 | Loss | weighted BCE + IoU | the same, plus Dice |
+| Zoom | none | half of the photos zoomed in on a lesion |
+| Saved weights | one moment | running average |
+| Final cut-off | 0.5 | also: best value on validation photos, mirrored copies averaged |
 
 The three held-out diseases stay out of training and model selection. At the end the **old and the new model are
 scored on the same test photos**. Healthy photos are reported separately and never counted in a Dice average.
@@ -1356,7 +1359,7 @@ Run once with `SMOKE_TEST = True`; it prints how long the real run will take.
     code("""
 SIZE = 'l'
 IMG_SIZE = 512      # must be a multiple of 32
-BATCH = 4           # split over both GPUs; lower to 2 if the model check runs out of memory
+BATCH = 8           # split over both GPUs; the model check halves it if memory runs out
 EPOCHS = 20
 MAX_HOURS = 8.0     # stops cleanly after the epoch that passes this (Kaggle sessions end at 12 hours)
 SMOKE_TEST = True   # True: 40 photos per split, 1 epoch. Set False for the real run.
@@ -1377,7 +1380,7 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from agricl.data.combined import copied_photos, lesion_splits
 from agricl.data.plantseg import resized_copy
-from agricl.train_lesion_v2 import V2Config, compare, load_model, total_loss, train
+from agricl.train_lesion_v2 import FlipAverage, V2Config, best_threshold, compare, load_model, total_loss, train
 
 DATA = f'{WORK}/data/agricl_dataset'
 if not os.path.exists(f'{DATA}/dataset.csv'):
@@ -1399,26 +1402,37 @@ print({k: len(v) for k, v in splits.items()}, '| marked training photos in the r
 """),
     md("## Model check: real steps at full size (memory, and how long the real run will take)"),
     code("""
-import time, torch
-m = load_model(cfg, V1).cuda().train()
-net = torch.nn.DataParallel(m) if torch.cuda.device_count() > 1 else m
-opt = torch.optim.AdamW([p for p in m.parameters() if p.requires_grad], lr=1e-6)
-x = torch.randn(BATCH, 3, IMG_SIZE, IMG_SIZE, device='cuda')
-y = (torch.rand(BATCH, 1, IMG_SIZE, IMG_SIZE, device='cuda') > 0.8).float()
-for i in range(12):
-    if i == 2:
-        torch.cuda.synchronize(); t0 = time.time()
-    with torch.autocast('cuda', dtype=torch.float16):
-        outs = net(x)
-    total_loss(outs, y).backward(); opt.step(); opt.zero_grad(set_to_none=True)
-torch.cuda.synchronize()
-sec = (time.time() - t0) / 10
+import gc, time, torch
+def try_batch(b):
+    m = load_model(cfg, V1).cuda().train()
+    net = torch.nn.DataParallel(m) if torch.cuda.device_count() > 1 else m
+    params = [p for p in m.parameters() if p.requires_grad]
+    x = torch.randn(b, 3, IMG_SIZE, IMG_SIZE, device='cuda')
+    y = (torch.rand(b, 1, IMG_SIZE, IMG_SIZE, device='cuda') > 0.8).float()
+    for i in range(12):
+        if i == 2:
+            torch.cuda.synchronize(); t0 = time.time()
+        with torch.autocast('cuda', dtype=torch.float16):
+            outs = net(x)
+        torch.autograd.grad(total_loss(outs, y), params)   # memory and time only, no weight changes
+    torch.cuda.synchronize()
+    return (time.time() - t0) / 10
+
+while True:
+    try:
+        sec = try_batch(BATCH)
+        break
+    except torch.cuda.OutOfMemoryError:
+        print('batch', BATCH, 'does not fit')
+    assert BATCH > 1, 'not enough GPU memory'
+    BATCH //= 2
+    gc.collect(); torch.cuda.empty_cache()
+cfg.batch_size = BATCH
 steps = round(FULL_TRAIN / 0.8) // BATCH
-print('GPUs:', torch.cuda.device_count(), '| peak memory GB:',
+print('batch:', BATCH, '| GPUs:', torch.cuda.device_count(), '| peak memory GB:',
       [round(torch.cuda.max_memory_allocated(i) / 2**30, 1) for i in range(torch.cuda.device_count())])
 print(f'{sec:.2f} s per step x {steps} steps = {sec * steps / 60:.0f} min per epoch, '
       f'{sec * steps * EPOCHS / 3600:.1f} hours for {EPOCHS} epochs (without validation)')
-del m, net, opt, x, y, outs
 torch.cuda.empty_cache()
 """),
     md("## Train (resumes automatically)"),
@@ -1438,11 +1452,19 @@ model = train(cfg, splits)
     code("""
 del model
 torch.cuda.empty_cache()
-results = compare(cfg, splits, {'v1_352': (load_model(cfg, V1), 352), 'v2_512': (load_model(cfg, f'{OUT}/best.pt'), IMG_SIZE)},
-                  copied=copied_photos(DATA))
+old_m, new_m = load_model(cfg, V1), load_model(cfg, f'{OUT}/best.pt')
+models = {'v1_352': (old_m, 352), 'v2_512': (new_m, IMG_SIZE)}
+for name, (m, size) in list(models.items()):   # the same extra steps for the old model, so the comparison is fair
+    t, d = best_threshold(FlipAverage(m), splits['val'], size, 'cuda')
+    print(f'{name}: cut-off {t} chosen on validation photos (Dice {d:.3f})')
+    models[name + '_flips'] = (FlipAverage(m, t), size)
+    m.to('cpu')
+results = compare(cfg, splits, models, copied=copied_photos(DATA))
 for split in ('test_seen', 'test_seen_no_copies', 'unseen', 'unseen_no_copies'):
     if not results['v2_512'].get(split, {}).get('images'):
         continue
+    print(f"{split:20s} with mirrored copies and the chosen cut-off: {results['v1_352_flips'][split]['mean_dice']:.3f} -> "
+          f"{results['v2_512_flips'][split]['mean_dice']:.3f}")
     old, new = results['v1_352'][split], results['v2_512'][split]
     print(f"{split:20s} mean Dice {old['mean_dice']:.3f} -> {new['mean_dice']:.3f} | pooled {old['pooled_dice']:.3f} -> "
           f"{new['pooled_dice']:.3f} | with background {old['with_background']:.3f} -> {new['with_background']:.3f}")

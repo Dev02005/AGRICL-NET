@@ -8,8 +8,9 @@ torch = pytest.importorskip("torch")
 
 from agricl.data.healthy import Item  # noqa: E402
 from agricl.metrics import dice  # noqa: E402
-from agricl.train_lesion_v2 import (MixedLesionDataset, V2Config, build_splits, compare, dice_loss,  # noqa: E402
-                                    dice_report, sample_weights, total_loss, train)
+from agricl.train_lesion_v2 import (FlipAverage, MixedLesionDataset, V2Config, WeightAverage,  # noqa: E402
+                                    best_threshold, build_splits, compare, dice_loss,  # noqa: E402
+                                    dice_report, sample_weights, total_loss, train, zoom_box)
 
 HEADER = "Name,Index,Plant,Disease,Resolution,Label file,Mask ratio,URL,License,Split\n"
 
@@ -77,6 +78,62 @@ def test_healthy_photos_have_an_empty_mask(tmp_path):
     ds = MixedLesionDataset(s["train"], s["healthy_train"], 32)
     assert len(ds) == 6 and ds[0]["image"].shape == (3, 32, 32)
     assert all(ds[i]["mask"].sum() > 0 for i in range(4)) and all(ds[i]["mask"].sum() == 0 for i in (4, 5))
+
+
+def test_zoom_keeps_the_photo_and_its_mask_together(tmp_path):
+    mask = np.zeros((60, 90), np.uint8)
+    mask[50:52, 3:5] = 1
+    for _ in range(200):
+        top, left, h, w = zoom_box(mask, 0.4)
+        assert 0 <= top <= 60 - h and 0 <= left <= 90 - w and 24 <= h <= 60 and 36 <= w <= 90
+        assert mask[top:top + h, left:left + w].any()  # a zoomed photo always shows part of a lesion
+    assert zoom_box(np.zeros((60, 90)), 1.0) == (0, 0, 60, 90)
+    root, healthy = make_data(tmp_path)
+    s = build_splits(V2Config(str(root), "o"), healthy)
+    ds = MixedLesionDataset(s["train"], s["healthy_train"], 64, zoom_p=1.0)
+    ds.jitter = lambda im: im
+    for i in list(range(4)) * 5:  # the red square is the lesion: colour and mask must still agree
+        b = ds[i]
+        red = b["image"][0] > b["image"][1]
+        assert ((red == (b["mask"][0] > 0)).float().mean()) > 0.93
+
+
+def test_weight_average_and_swap():
+    m = Tiny()
+    avg = WeightAverage(m, 0.5)
+    start = m.head.weight.detach().clone()
+    assert "encoder.weight" not in avg.avg  # frozen weights are not copied
+    with torch.no_grad():
+        m.head.weight += 1
+    avg.update(m)
+    now = m.head.weight.detach().clone()
+    avg.swap(m)
+    assert torch.allclose(m.head.weight, start + 1 - 2 / 11) and torch.allclose(avg.avg["head.weight"], now)
+    avg.swap(m)
+    assert torch.equal(m.head.weight, now)
+
+
+def test_flip_average_and_threshold(tmp_path):
+    class Left(torch.nn.Module):  # says "lesion" (p = 0.88) on the left half only
+        def forward(self, x):
+            o = torch.full_like(x[:, :1], -2.0)
+            o[..., : x.shape[-1] // 2] = 2.0
+            return o
+
+    x = torch.zeros(1, 3, 8, 8)
+    p = torch.sigmoid(FlipAverage(Left())(x))[0, 0, 0]
+    a, b = torch.sigmoid(torch.tensor(2.0)), torch.sigmoid(torch.tensor(-2.0))
+    assert torch.allclose(p[:4], (2 * a + b) / 3) and torch.allclose(p[4:], (a + 2 * b) / 3)
+    assert (FlipAverage(Left(), threshold=0.3)(x) > 0).all()  # 0.37 on the right passes a cut-off of 0.3
+    assert (FlipAverage(Left(), threshold=0.5)(x) > 0)[..., 4:].sum() == 0
+
+    class Red(torch.nn.Module):  # 0.62 on the lesion, 0.38 elsewhere: any cut-off between is perfect
+        def forward(self, x):
+            return torch.where(x[:, :1] > x[:, 1:2], 0.5, -0.5)
+
+    root, healthy = make_data(tmp_path)
+    t, d = best_threshold(Red(), build_splits(V2Config(str(root), "o"), healthy)["val"], 64, "cpu")
+    assert 0.38 < t < 0.62 and d > 0.9
 
 
 def test_dice_loss_ignores_healthy_photos():

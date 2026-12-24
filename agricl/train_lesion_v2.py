@@ -6,6 +6,9 @@ Changes against train_lesion (notebook 01):
   - photos with small lesions are drawn more often
   - healthy photos join training with an empty mask ("nothing to mark here")
   - Dice loss added to the structure loss
+  - half of the photos are zoomed in on a part with a lesion, so small spots are also seen large
+  - the scored and saved weights are a running average (EMA), which is steadier than the last step
+  - FlipAverage + best_threshold: average over mirrored copies, cut-off chosen on validation photos
 The test photos and the Dice formula are the same as in notebook 01, and compare() scores the old and
 the new model side by side. Healthy photos are reported on their own and never enter a Dice average
 (an empty mask on a healthy photo would count as a perfect 1.0).
@@ -29,8 +32,9 @@ from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler
 from torchvision.transforms import ColorJitter, InterpolationMode
 
 from .data.healthy import Item
-from .data.lesion_dataset import MEAN, STD
+from .data.lesion_dataset import MEAN, STD, preprocess
 from .data.plantseg import Record, load_image, load_lesion_mask, load_records, open_photo, split_seen_unseen
+from .metrics import dice
 from .models.sam2unet import LesionSAM2UNet, structure_loss
 from .train_lesion import _as_tuple, _load_trainable, _trainable_state, evaluate, predict_mask
 
@@ -53,6 +57,9 @@ class V2Config:
     dice_weight: float = 1.0
     small_power: float = 0.5  # 0: every photo equally often; 0.5: a 1% lesion 5 times as often as a 25% one
     healthy_share: float = 0.2  # share of healthy photos in each epoch
+    zoom_p: float = 0.5  # share of photos zoomed in on a part
+    zoom_min: float = 0.4  # smallest part: 40% of the width and height
+    ema: float = 0.999  # running average of the weights; 0 turns it off
     max_hours: float = 8.0  # stop cleanly after the epoch that passes this
     workers: int = 4
     amp: bool = True
@@ -63,7 +70,8 @@ class V2Config:
 # ------------------------------------------------------------------ data
 def build_splits(cfg: V2Config, healthy: list[Item] = ()) -> dict:
     seen, unseen = split_seen_unseen(load_records(cfg.data_root))
-    splits = {s: [r for r in seen if r.split == n] for s, n in (("train", "train"), ("val", "val"), ("test_seen", "test"))}
+    names = (("train", "train"), ("val", "val"), ("test_seen", "test"))
+    splits = {s: [r for r in seen if r.split == n] for s, n in names}
     splits["unseen"] = unseen
     for s in ("train", "val", "test"):
         splits[f"healthy_{s}"] = [it.path for it in healthy if it.healthy and it.split == s]
@@ -84,10 +92,26 @@ def sample_weights(lesion_ratios, n_healthy: int, small_power: float = 0.5, heal
     return np.concatenate([d / d.sum() * (1 - healthy_share), h])
 
 
-class MixedLesionDataset(Dataset):
-    """PlantSeg records followed by healthy photos (empty mask), augmented as in notebook 01."""
+def zoom_box(mask: np.ndarray, zoom_min: float) -> tuple[int, int, int, int]:
+    """(top, left, height, width) of a random part of the photo, around a random lesion pixel if there is one."""
+    h, w = mask.shape
+    s = random.uniform(zoom_min, 1.0)
+    ch, cw = max(1, round(h * s)), max(1, round(w * s))
+    spots = np.flatnonzero(mask)
+    if len(spots):
+        y, x = divmod(int(spots[random.randrange(len(spots))]), w)
+        top, left = y - random.randrange(ch), x - random.randrange(cw)
+    else:
+        top, left = random.randint(0, h - ch), random.randint(0, w - cw)
+    return min(max(top, 0), h - ch), min(max(left, 0), w - cw), ch, cw
 
-    def __init__(self, records: list[Record], healthy: list[Path], size: int) -> None:
+
+class MixedLesionDataset(Dataset):
+    """PlantSeg records followed by healthy photos (empty mask), augmented as in notebook 01 plus zooming in."""
+
+    def __init__(self, records: list[Record], healthy: list[Path], size: int, zoom_p: float = 0.0,
+                 zoom_min: float = 0.4) -> None:
+        self.zoom_p, self.zoom_min = zoom_p, zoom_min
         self.records, self.healthy, self.size = list(records), list(healthy), size
         self.jitter = ColorJitter(brightness=0.3, contrast=0.2, saturation=0.2, hue=0.05)
 
@@ -102,6 +126,9 @@ class MixedLesionDataset(Dataset):
         else:
             img = open_photo(self.healthy[i - len(self.records)])
             mask = Image.new("L", img.size, 0)
+        if random.random() < self.zoom_p:
+            box = zoom_box(np.asarray(mask), self.zoom_min)
+            img, mask = TF.crop(img, *box), TF.crop(mask, *box)
         img = TF.resize(img, [s, s], interpolation=InterpolationMode.BILINEAR)
         mask = TF.resize(mask, [s, s], interpolation=InterpolationMode.NEAREST)
         if random.random() < 0.5:
@@ -130,6 +157,70 @@ def dice_loss(logits: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
 
 def total_loss(outs, mask: torch.Tensor, dice_weight: float = 1.0) -> torch.Tensor:
     return sum(structure_loss(o.float(), mask) + dice_weight * dice_loss(o.float(), mask) for o in outs)
+
+
+# ------------------------------------------------------------------ helpers for a steadier model
+class WeightAverage:
+    """Running average of the trained weights (EMA). swap() exchanges it with the model's own weights."""
+
+    def __init__(self, model: torch.nn.Module, decay: float) -> None:
+        self.decay, self.steps = decay, 0
+        self.avg = {k: v.detach().clone() for k, v in self._live(model).items()}
+
+    @staticmethod
+    def _live(model) -> dict:
+        frozen = {n for n, p in model.named_parameters() if not p.requires_grad}
+        return {k: v for k, v in model.state_dict().items() if k not in frozen}
+
+    @torch.no_grad()
+    def update(self, model) -> None:
+        self.steps += 1
+        d = min(self.decay, (1 + self.steps) / (10 + self.steps))  # follows quickly at the start
+        for k, v in self._live(model).items():
+            if v.dtype.is_floating_point:
+                self.avg[k].lerp_(v, 1 - d)
+            else:
+                self.avg[k].copy_(v)
+
+    @torch.no_grad()
+    def swap(self, model) -> None:
+        for k, v in self._live(model).items():
+            tmp = v.clone()
+            v.copy_(self.avg[k])
+            self.avg[k].copy_(tmp)
+
+
+class FlipAverage(torch.nn.Module):
+    """Averages the model's answer over the photo and its mirrored copies. Subtracting the threshold's logit
+    makes the usual cut-off of 0.5 act like `threshold`, so evaluate() and predict_mask() work unchanged."""
+
+    def __init__(self, model: torch.nn.Module, threshold: float = 0.5, flips=((), (3,), (2,))) -> None:
+        super().__init__()
+        self.model, self.flips = model, flips
+        self.shift = math.log(threshold / (1 - threshold))
+
+    def forward(self, x):
+        p = 0.0
+        for f in self.flips:
+            out = _as_tuple(self.model(torch.flip(x, f) if f else x))[0].float()
+            p = p + torch.sigmoid(torch.flip(out, f) if f else out)
+        return torch.logit((p / len(self.flips)).clamp(1e-6, 1 - 1e-6)) - self.shift
+
+
+@torch.no_grad()
+def best_threshold(model, records, img_size: int, device: str,
+                   tries=(0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7)) -> tuple[float, float]:
+    """(cut-off with the best mean Dice, that Dice). Use validation photos only, never the test photos."""
+    model.to(device).eval()
+    scores = np.zeros((len(records), len(tries)))
+    for i, r in enumerate(records):
+        with torch.autocast(device_type=device, dtype=torch.float16, enabled=device == "cuda"):
+            out = _as_tuple(model(preprocess(load_image(r), img_size).to(device)))[0]
+        p = torch.sigmoid(out.float())[0, 0].cpu().numpy()
+        gt = np.asarray(Image.fromarray(load_lesion_mask(r)).resize(p.shape[::-1], Image.NEAREST))
+        scores[i] = [dice(p > t, gt) for t in tries]
+    k = int(scores.mean(0).argmax())
+    return float(tries[k]), float(scores.mean(0)[k])
 
 
 # ------------------------------------------------------------------ training
@@ -161,7 +252,7 @@ def train(cfg: V2Config, splits: dict, model: torch.nn.Module | None = None) -> 
     model.to(device)
     net = torch.nn.DataParallel(model) if torch.cuda.device_count() > 1 else model
     params = [p for p in model.parameters() if p.requires_grad]
-    ds = MixedLesionDataset(splits["train"], splits["healthy_train"], cfg.img_size)
+    ds = MixedLesionDataset(splits["train"], splits["healthy_train"], cfg.img_size, cfg.zoom_p, cfg.zoom_min)
     w = sample_weights([r.lesion_ratio for r in splits["train"]], len(splits["healthy_train"]), cfg.small_power,
                        cfg.healthy_share)
     n_healthy_share = cfg.healthy_share if splits["healthy_train"] else 0.0
@@ -175,6 +266,7 @@ def train(cfg: V2Config, splits: dict, model: torch.nn.Module | None = None) -> 
         opt, lambda s: min(1.0, (s + 1) / warm) * (0.01 + 0.99 * 0.5 * (1 + math.cos(math.pi * min(1.0, s / steps)))))
     scaler = torch.amp.GradScaler("cuda", enabled=cfg.amp and device == "cuda")
 
+    ema = WeightAverage(model, cfg.ema) if cfg.ema else None
     start, best, history = 0, -1.0, []
     last = out / "last.pt"
     if last.exists():
@@ -183,6 +275,9 @@ def train(cfg: V2Config, splits: dict, model: torch.nn.Module | None = None) -> 
         opt.load_state_dict(ck["opt"])
         sched.load_state_dict(ck["sched"])
         scaler.load_state_dict(ck["scaler"])
+        if ema:
+            ema.avg = {k: v.to(device) for k, v in ck["ema"].items()}
+            ema.steps = ck["ema_steps"]
         start, best, history = ck["epoch"], ck["best"], ck["history"]
         print(f"resumed after epoch {start}, best val dice {best:.4f}")
     else:  # epoch 0: the warm-started model itself, so "best" can never be worse than where we began
@@ -209,10 +304,14 @@ def train(cfg: V2Config, splits: dict, model: torch.nn.Module | None = None) -> 
             scaler.step(opt)
             scaler.update()
             sched.step()
+            if ema:
+                ema.update(model)
             total, n = total + loss.item(), n + 1
             if i % 200 == 0:
                 print(f"  epoch {epoch + 1} step {i}/{len(loader)} loss {loss.item():.4f}")
         train_min = (time.time() - t0) / 60
+        if ema:  # score and save the averaged weights
+            ema.swap(model)
         val, _ = evaluate(model, splits["val"], cfg.img_size, device, full_res=False)
         marked = healthy_marked(model, splits["healthy_val"][:200], cfg.img_size, device)
         rec = {"epoch": epoch + 1, "train_loss": total / max(n, 1), "seconds_per_step": 60 * train_min / max(n, 1),
@@ -224,8 +323,12 @@ def train(cfg: V2Config, splits: dict, model: torch.nn.Module | None = None) -> 
             best = val["mean_dice"]
             torch.save(_trainable_state(model), out / "best.pt")
             print(f"  new best val dice {best:.4f}")
+        if ema:  # back to the training weights
+            ema.swap(model)
         torch.save({"model": _trainable_state(model), "opt": opt.state_dict(), "sched": sched.state_dict(),
-                    "scaler": scaler.state_dict(), "epoch": epoch + 1, "best": best, "history": history}, last)
+                    "scaler": scaler.state_dict(), "epoch": epoch + 1, "best": best, "history": history,
+                    "ema": {k: v.cpu() for k, v in ema.avg.items()} if ema else {},
+                    "ema_steps": ema.steps if ema else 0}, last)
         (out / "history.json").write_text(json.dumps(history, indent=2))
         if (time.time() - t_run) / 3600 > cfg.max_hours:
             print(f"stopped after epoch {epoch + 1}: over {cfg.max_hours} hours (attach this output to continue)")
