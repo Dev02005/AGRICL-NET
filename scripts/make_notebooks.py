@@ -1325,3 +1325,187 @@ for src in sorted({it.source for it in splits['test']}):
 * `results.json` holds the numbers for the documents.
 """),
 ])
+
+# ------------------------------------------------- 10: lesion model, second training
+write("10_lesion_model_v2.ipynb", [
+    md("""
+# AgriCL-Net, step 10: better lesion model (second training)
+
+The lesion model of notebook 01 reaches Dice 0.758 on seen and 0.751 on unseen diseases. It is weakest on
+**small and scattered spots**, and it marks parts of **healthy** leaves and fruit. This notebook trains it further:
+
+| | Notebook 01 | This notebook |
+| --- | --- | --- |
+| Input size | 352 px | 512 px |
+| Start | plain SAM2 encoder | notebook 01's `best.pt` |
+| Small-lesion photos | as often as the others | more often |
+| Healthy photos | none | 1 in 5, with an empty mask |
+| Loss | weighted BCE + IoU | the same, plus Dice |
+
+The three held-out diseases stay out of training and model selection. At the end the **old and the new model are
+scored on the same test photos**. Healthy photos are reported separately and never counted in a Dice average.
+
+Healthy photos: PlantWild v1 (CC BY-NC-ND 4.0), Fresh and Stale Images (CC0), FruitNet (CC BY-SA 4.0) and Multiple
+Plant Diseases (CC0). They are only used for training and are not redistributed.
+
+**Needs:** GPU T4 x2, Internet on, and *File > Add input*: the output of **notebook 01**, plus the Kaggle datasets
+`raghavrpotdar/fresh-and-stale-images-of-fruits-and-vegetables`,
+`shashwatwork/fruitnet-indian-fruits-dataset-with-quality` and `samareshkumar/multipleplantdiseases`.
+Run once with `SMOKE_TEST = True`; it prints how long the real run will take.
+"""),
+    md("## Settings"),
+    code("""
+SIZE = 'l'
+IMG_SIZE = 512      # must be a multiple of 32
+BATCH = 4           # split over both GPUs; lower to 2 if the model check runs out of memory
+EPOCHS = 20
+MAX_HOURS = 8.0     # stops cleanly after the epoch that passes this (Kaggle sessions end at 12 hours)
+SMOKE_TEST = True   # True: 40 photos per split, 1 epoch. Set False for the real run.
+"""),
+    *SETUP,
+    code("""
+!pip -q install timm
+V1 = f"{DRIVE}/runs/lesion_sam2unet_{SIZE}_352/best.pt"
+assert os.path.exists(V1), 'attach the output of notebook 01 (File > Add input > Notebook Output)'
+RUN = f'lesion_v2_{SIZE}_{IMG_SIZE}' + ('_smoke' if SMOKE_TEST else '')
+OUT = f'{DRIVE}/runs/{RUN}'
+print('results ->', OUT)
+"""),
+    md("## PlantWild v1: healthy leaves only"),
+    code("""
+import zipfile
+from agricl.plant_check import PLANTS
+PW_ZIP = f'{CACHE}/plantwild.zip'
+if not os.path.exists(PW_ZIP):
+    !wget -q --show-progress -O "{PW_ZIP}" "https://huggingface.co/datasets/uqtwei2/PlantWild/resolve/main/plantwild.zip"
+PLANTWILD = f'{WORK}/data/plantwild'
+if not os.path.exists(f'{PLANTWILD}/trainval.txt'):
+    with zipfile.ZipFile(PW_ZIP) as z:
+        keep = [n for n in z.namelist()
+                if n == 'plantwild/trainval.txt'
+                or (n.startswith('plantwild/images/') and n.split('/')[2].endswith(' leaf')
+                    and n.split('/')[2][:-5] in PLANTS)]
+        z.extractall(f'{WORK}/data', members=keep)
+print(PLANTWILD, len(glob.glob(f'{PLANTWILD}/images/*')), 'healthy leaf folders')
+"""),
+    md("## Healthy photos (a limited number per plant), and smaller copies of the training photos"),
+    code("""
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from agricl.train_plant_check import PlantCheckConfig, cache_items, list_photos
+from agricl.data.plantseg import resized_copy
+from agricl.train_lesion_v2 import V2Config, build_splits, compare, load_model, total_loss, train
+
+def dataset_root(slug):
+    name = slug.split('/')[1]
+    for pat in (f'/kaggle/input/{name}', f'/kaggle/input/*/{name}', f'/kaggle/input/*/*/{name}', f'/kaggle/input/*/*/*/{name}'):
+        hits = [p for p in glob.glob(pat) if os.path.isdir(p)]
+        if hits:
+            return hits[0]
+    import kagglehub
+    return kagglehub.dataset_download(slug)
+
+caps = {'plantwild': {'train': 60, 'val': 8, 'test': 10}, 'fresh': {'train': 80, 'val': 10, 'test': 15},
+        'fruitnet': {'train': 80, 'val': 10, 'test': 15}, 'mpd': {'train': 100, 'val': 10, 'test': 15}}
+listing = PlantCheckConfig(
+    out_dir=OUT, plantseg_root=DATA, plantwild_root=PLANTWILD,
+    fresh_root=dataset_root('raghavrpotdar/fresh-and-stale-images-of-fruits-and-vegetables'),
+    fruitnet_root=dataset_root('shashwatwork/fruitnet-indian-fruits-dataset-with-quality'),
+    mpd_root=dataset_root('samareshkumar/multipleplantdiseases'), caps=caps)
+healthy = [it for it in list_photos(listing) if it.healthy]
+print(sorted(Counter((it.split, it.source) for it in healthy).items()))
+
+cfg = V2Config(
+    data_root=DATA, out_dir=OUT, repo_dir=SAM2UNET, size=SIZE, checkpoint=CKPT, warm_start=V1,
+    img_size=IMG_SIZE, batch_size=BATCH, epochs=1 if SMOKE_TEST else EPOCHS, max_hours=MAX_HOURS,
+    limit=40 if SMOKE_TEST else 0, workers=os.cpu_count())
+splits = build_splits(cfg, healthy)
+kept = {p for k in ('healthy_train', 'healthy_val', 'healthy_test') for p in splits[k]}
+cached = {it.path: c.path for it in healthy if it.path in kept
+          for c in cache_items([it], f'{WORK}/healthy-cache', max_side=1024, workers=1)}
+for k in ('healthy_train', 'healthy_val', 'healthy_test'):
+    splits[k] = [cached[p] for p in splits[k] if p in cached]
+parts = [splits['train'][i::8] for i in range(8)]   # training photos only: test photos keep their full size
+with ThreadPoolExecutor(8) as ex:
+    splits['train'] = [r for part in ex.map(lambda p: resized_copy(p, f'{WORK}/plantseg-1024', 1024), parts) for r in part]
+FULL_TRAIN = sum(r.split == 'train' for r in build_splits(V2Config(DATA, OUT))['train'])
+print({k: len(v) for k, v in splits.items()}, '| diseased training photos in the real run:', FULL_TRAIN)
+"""),
+    md("## Model check: real steps at full size (memory, and how long the real run will take)"),
+    code("""
+import time, torch
+m = load_model(cfg, V1).cuda().train()
+net = torch.nn.DataParallel(m) if torch.cuda.device_count() > 1 else m
+opt = torch.optim.AdamW([p for p in m.parameters() if p.requires_grad], lr=1e-6)
+x = torch.randn(BATCH, 3, IMG_SIZE, IMG_SIZE, device='cuda')
+y = (torch.rand(BATCH, 1, IMG_SIZE, IMG_SIZE, device='cuda') > 0.8).float()
+for i in range(12):
+    if i == 2:
+        torch.cuda.synchronize(); t0 = time.time()
+    with torch.autocast('cuda', dtype=torch.float16):
+        outs = net(x)
+    total_loss(outs, y).backward(); opt.step(); opt.zero_grad(set_to_none=True)
+torch.cuda.synchronize()
+sec = (time.time() - t0) / 10
+steps = round(FULL_TRAIN / 0.8) // BATCH
+print('GPUs:', torch.cuda.device_count(), '| peak memory GB:',
+      [round(torch.cuda.max_memory_allocated(i) / 2**30, 1) for i in range(torch.cuda.device_count())])
+print(f'{sec:.2f} s per step x {steps} steps = {sec * steps / 60:.0f} min per epoch, '
+      f'{sec * steps * EPOCHS / 3600:.1f} hours for {EPOCHS} epochs (without validation)')
+del m, net, opt, x, y, outs
+torch.cuda.empty_cache()
+"""),
+    md("## Train (resumes automatically)"),
+    code("""
+model = train(cfg, splits)
+"""),
+    md("""
+## Old model against new model, on the same test photos
+
+* `mean_dice` is the number in all our documents: lesion pixels only, averaged over the photos.
+* `pooled_dice` counts all pixels together; `with_background` also averages in the easy background, as papers
+  that average over classes do. Always name which one is quoted.
+* `by_lesion_size`: Dice for photos whose lesions cover 0-5%, 5-15%, 15-30% and 30-100% of the photo.
+* `healthy_test`: how much of a healthy photo is wrongly marked (best: 0).
+"""),
+    code("""
+del model
+torch.cuda.empty_cache()
+results = compare(cfg, splits, {'v1_352': (load_model(cfg, V1), 352), 'v2_512': (load_model(cfg, f'{OUT}/best.pt'), IMG_SIZE)})
+for split in ('test_seen', 'unseen'):
+    old, new = results['v1_352'][split], results['v2_512'][split]
+    print(f"{split:10s} mean Dice {old['mean_dice']:.3f} -> {new['mean_dice']:.3f} | pooled {old['pooled_dice']:.3f} -> "
+          f"{new['pooled_dice']:.3f} | with background {old['with_background']:.3f} -> {new['with_background']:.3f}")
+    for g in new['by_lesion_size']:
+        o, n = old['by_lesion_size'][g], new['by_lesion_size'][g]
+        print(f"   lesion {g:8s} n={n['images']:4d}  {o['mean_dice']:.3f} -> {n['mean_dice']:.3f}")
+o, n = results['v1_352']['healthy_test'], results['v2_512']['healthy_test']
+print(f"healthy photos wrongly marked: {o['mean_marked_percent']:.1f}% -> {n['mean_marked_percent']:.1f}% of the photo")
+"""),
+    md("## Training curve and examples"),
+    code("""
+import json, matplotlib.pyplot as plt, numpy as np
+from agricl.data.plantseg import load_image, load_lesion_mask
+from agricl.train_lesion import predict_mask
+hist = json.load(open(f'{OUT}/history.json'))
+plt.figure(figsize=(5, 3)); plt.plot([h['epoch'] for h in hist], [h['val_mean_dice'] for h in hist], marker='o')
+plt.title('validation Dice (epoch 0 = old model at 512 px)'); plt.xlabel('epoch'); plt.savefig(f'{OUT}/val_dice.png', dpi=100); plt.show()
+new = load_model(cfg, f'{OUT}/best.pt').cuda().eval()
+old = load_model(cfg, V1).cuda().eval()
+small = sorted(splits['test_seen'], key=lambda r: r.lesion_ratio)[:4]
+fig, ax = plt.subplots(len(small), 4, figsize=(12, 3 * len(small)))
+for row, r in zip(np.atleast_2d(ax), small):
+    img = load_image(r)
+    for a, im, t in zip(row, (img, load_lesion_mask(r), predict_mask(old, img, 352, 'cuda'), predict_mask(new, img, IMG_SIZE, 'cuda')),
+                        (r.disease, 'true lesion', 'old model', 'new model')):
+        a.imshow(im, cmap=None if t == r.disease else 'gray'); a.set_title(t, fontsize=9); a.axis('off')
+plt.tight_layout(); plt.savefig(f'{OUT}/examples.png', dpi=100); plt.show()
+"""),
+    md("""
+## Next
+* Smoke test passed and the time is fine? Set `SMOKE_TEST = False` and *Save Version* (GPU T4 x2).
+* `runs/lesion_v2_l_512/best.pt` is the new model and `results.json` holds the comparison.
+* The live app uses the small LinkNet model. It only improves after the student is distilled again from this model
+  (notebook 06).
+"""),
+])
