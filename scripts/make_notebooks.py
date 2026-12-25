@@ -1800,7 +1800,7 @@ one: the public set kaustubhb999/tomatoleaf has the same ten classes and nearly 
 **Rules, fixed before any test photo was scored:** 80% training, 10% validation, 10% test, 5 folds; always the weights
 after the last epoch; the short test only scores validation photos. All models start from ImageNet weights only.
 
-**Needs:** GPU T4 x2 and Internet on. No input has to be attached. PlantVillage photos: CC BY-SA 3.0.
+**Needs:** GPU T4 x2 and Internet on. Attach both datasets first (*Add Input*): kaustubhb999/tomatoleaf and the leaf list above. PlantVillage photos: CC BY-SA 3.0.
 """),
     md("## Settings"),
     code("""
