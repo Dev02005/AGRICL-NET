@@ -1772,3 +1772,97 @@ plt.tight_layout(); fig.savefig(f'{OUT}/examples.png', dpi=110); plt.show()
 * We may say that we beat the paper only if `ours` is above both its number and our own LinkNet runs.
 """),
 ])
+
+
+# ================================================================ 13
+write("13_tomato_accuracy_test.ipynb", [
+    md("""
+# AgriCL-Net, step 13: tomato accuracy test against base paper 3 (PlantKD-CLNet)
+
+PlantKD-CLNet (Shruthi et al., 2026) names 10 tomato classes with **97.0%** accuracy (5-fold cross-validation) and a
+**3.7 MB** model. The paper does not say where its photos come from, so this is a **similar** test, not the identical
+one: the public set kaustubhb999/tomatoleaf has the same ten classes and nearly the same size (11,000 photos, theirs
+10,946).
+
+| Model | What it is |
+| --- | --- |
+| `mobilenetv2` | the paper's teacher network, plain training (shows how hard our test is) |
+| `swin` | our big disease model |
+| `large` | MobileNetV3-Large taught by `swin`: the design in our live app |
+| `small` | MobileNetV3-Small taught by `swin`: smaller than the paper's model |
+| `large_steps`, `small_steps` | the same, but the classes arrive in four phases, as in the paper |
+
+**Two kinds of folds**
+* `random`: photos dealt out one by one. Compare this with the paper's 97.0.
+* `leaf`: all photos and copies of one leaf stay on one side. This is the stricter and more honest number, because the
+  set has several photos of most leaves (list: rajandasguptaml/tomato-leaf-shared-leaves-and-augmented-copies).
+
+**Rules, fixed before any test photo was scored:** 80% training, 10% validation, 10% test, 5 folds; always the weights
+after the last epoch; the short test only scores validation photos. All models start from ImageNet weights only.
+
+**Needs:** GPU T4 x2 and Internet on. No input has to be attached. PlantVillage photos: CC BY-SA 3.0.
+"""),
+    md("## Settings"),
+    code("""
+SMOKE_TEST = True      # True: one fold, a few epochs, scored on validation photos. Set False for the real run.
+FOLDS = [0, 1, 2, 3, 4]
+"""),
+    *BASE_SETUP[:4],
+    md("## Photos"),
+    code("""
+!pip -q install timm
+import json, kagglehub
+from agricl.train_tomato import TomatoConfig, prepare, print_table, read_list, table
+from agricl.train_pdsnets import run_all
+
+PHOTOS = kagglehub.dataset_download('kaustubhb999/tomatoleaf')
+LIST = kagglehub.dataset_download('rajandasguptaml/tomato-leaf-shared-leaves-and-augmented-copies')
+rows = read_list(f'{LIST}/tomato_images.csv', PHOTOS)
+DATA = f'{WORK}/tomato.npz'
+info = prepare(rows, DATA)
+print(json.dumps(info, indent=1))
+assert info['photos'] == 11000 and set(info['classes'].values()) == {1100}, 'expected 1,100 photos of each of 10 classes'
+OUT = f'{DRIVE}/runs/tomato' + ('_smoke' if SMOKE_TEST else '')
+"""),
+    md("## Train and score\n\nOne process per fold, one per GPU. Finished folds are kept."),
+    code("""
+import time, torch
+GPUS = torch.cuda.device_count()
+if SMOKE_TEST:
+    cfgs = [TomatoConfig(DATA, OUT, split=s, dev=True, epochs=4, swin_epochs=2, step_epochs=2) for s in ('leaf', 'random')]
+else:
+    cfgs = [TomatoConfig(DATA, OUT, split=s, fold=k) for k in FOLDS for s in ('random', 'leaf')]
+t0 = time.time()
+failed = run_all(cfgs, GPUS, module='agricl.train_tomato')
+print(f'{len(cfgs)} folds, {(time.time() - t0) / 60:.0f} min on {GPUS} GPUs, failed: {failed}')
+
+if SMOKE_TEST and not failed:      # time for the real run, from the minutes measured here
+    need = 0.0
+    full, short = TomatoConfig(DATA, OUT), cfgs[0]
+    for c in cfgs:
+        for m, r in json.load(open(f'{OUT}/{c.name}.json'))['models'].items():
+            a, b = (full.swin_epochs, short.swin_epochs) if m == 'swin' else (full.epochs, short.epochs)
+            need += r['minutes'] * a / b * len(FOLDS)
+    print(f'real run: at most about {need / GPUS / 60:.1f} hours')
+"""),
+    md("## Result (mean of the folds, in percent)"),
+    code("""
+res = table(OUT, dev=SMOKE_TEST)
+if SMOKE_TEST:
+    print('SHORT TEST: few epochs, scored on validation photos. Not a result.')
+print_table(res)
+for split, s in res.items():
+    print(f'\\n{split} folds, accuracy per class')
+    for c in s['models']['swin']['by_class']:
+        print(f'  {c:48s}' + '  '.join(f"{m} {e['by_class'][c]:.1f}" for m, e in s['models'].items()))
+json.dump(res, open(f'{OUT}/summary_table.json', 'w'), indent=2)
+assert not failed, f'these folds failed: {failed}'
+"""),
+    md("""
+## How to read it
+* We may say that we beat 97.0% only for a model above it in the `random` table, and we must say that the photos are a
+  similar public set. Always give the `leaf` number next to it.
+* If `mobilenetv2` is already far above the paper's 95.8, our test is easier than theirs. Say so.
+* These are studio photos of single leaves. The accuracy does not carry over to field photos.
+"""),
+])

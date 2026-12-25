@@ -277,7 +277,7 @@ def run(cfg: PdsConfig, model: torch.nn.Module | None = None) -> dict:
 
 
 # ------------------------------------------------------------------ all trainings, one per GPU at a time
-def run_all(cfgs: list[PdsConfig], gpus: int) -> list[str]:
+def run_all(cfgs: list, gpus: int, module: str = "agricl.train_pdsnets") -> list[str]:
     """Each training in its own process. Finished ones (<name>.json exists) are skipped. Returns failed names."""
     jobs: queue.Queue = queue.Queue()
     for c in cfgs:
@@ -295,7 +295,7 @@ def run_all(cfgs: list[PdsConfig], gpus: int) -> list[str]:
                 return
             env = {**os.environ, "CUDA_VISIBLE_DEVICES": str(gpu) if gpus else "",
                    "PYTHONPATH": os.pathsep.join(filter(None, (root, os.environ.get("PYTHONPATH"))))}
-            with subprocess.Popen([sys.executable, "-u", "-m", "agricl.train_pdsnets", json.dumps(asdict(c))], env=env,
+            with subprocess.Popen([sys.executable, "-u", "-m", module, json.dumps(asdict(c))], env=env,
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace") as p:
                 for line in p.stdout:
                     print(line, end="", flush=True)

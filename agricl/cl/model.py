@@ -18,7 +18,7 @@ class IncrementalNet(nn.Module):
         import timm
 
         self.backbone = timm.create_model(name, pretrained=pretrained, num_classes=0, drop_path_rate=drop_path)
-        self.dim = self.backbone.num_features
+        self.dim = getattr(self.backbone, "head_hidden_size", None) or self.backbone.num_features  # MobileNetV3: 1280, not 960
         self.head = nn.Linear(self.dim, n_classes, bias=False)
 
     @property
