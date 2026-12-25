@@ -1636,3 +1636,139 @@ print(OUT, round(os.path.getsize(f'{OUT}/agricl_dataset.zip') / 2**30, 2), 'GB')
 * Attach this notebook's output to notebook 10 to train the lesion model on the combined dataset.
 """),
 ])
+
+
+# ================================================================ 12
+write("12_pdsnets_fair_test.ipynb", [
+    md("""
+# AgriCL-Net, step 12: a fair test against base paper 1 (PDSNets)
+
+PDSNets (Zhao et al., Agriculture 2025, 15, 583) reports F1 (the same formula as Dice) for background, healthy leaf
+and disease spots on 240 field photos of three diseases. Here our big model takes **the same test**: the same photos,
+one disease at a time, 60% drawn for training and 40% for testing, 640 px, three classes.
+
+| Model | What it is |
+| --- | --- |
+| `linknet` | the paper's baseline with the paper's recipe (checks that our test is as hard as theirs) |
+| `linknet_pre` | the same, starting from ImageNet weights (a stronger rival) |
+| `ours` | SAM2-UNet from notebook 10, with a full-size head for spots of a few pixels |
+
+**Rules, fixed before any test photo was scored**
+* The paper does not name its test photos, so there are 3 random draws, the same for every model. The mean counts.
+* Always the weights after the last epoch. The test photos never choose an epoch, a cut-off or a setting.
+* The short test (`SMOKE_TEST = True`) only scores part of the *training* photos.
+* The main number is `plain`; `mirrored` (average over mirrored copies) is shown next to it.
+
+These three diseases are our "unseen" ones, so the models trained here must never be used for our unseen-disease
+results or in the app.
+
+**Needs:** GPU T4 x2, Internet on, and *File > Add input > Notebook Output*: **notebook 10**. The photos
+(alexzcheny/testdataset, CC BY-NC 4.0) are fetched by the notebook if they are not attached.
+"""),
+    md("## Settings"),
+    code("""
+SIZE = 'l'
+SMOKE_TEST = True      # True: one draw, a few epochs, scored on training photos only. Set False for the real run.
+SEEDS = [0, 1, 2]
+MODELS = ['linknet', 'linknet_pre', 'ours']
+OUR_EPOCHS = 100       # the two LinkNets use the paper's 200
+SKIP_FILES = ('last.pt', '*_rows.json')
+"""),
+    *BASE_SETUP[:4],
+    *SAM2_SETUP,
+    md("## PDSNets photos"),
+    code("""
+!pip -q install timm
+import glob, json
+from collections import Counter
+from agricl.data.pdsnets import find_root, load_records
+from agricl.train_pdsnets import OURS, PdsConfig, print_table, run_all, split_records, table
+
+if ON_KAGGLE and glob.glob('/kaggle/input/**/*_label.png', recursive=True):
+    PDS = find_root('/kaggle/input')
+else:
+    import kagglehub
+    PDS = find_root(kagglehub.dataset_download('alexzcheny/testdataset'))
+records = load_records(PDS)
+counts = Counter(r.disease for r in records)
+print(PDS, dict(counts))
+assert len(counts) == 3 and set(counts.values()) == {80}, 'expected 80 photos of each of the 3 diseases'
+
+V2 = f'{DRIVE}/runs/lesion_v2_{SIZE}_512/best.pt'
+assert os.path.exists(V2), 'attach the output of notebook 10 (File > Add input > Notebook Output)'
+OUT = f'{DRIVE}/runs/pdsnets_fair' + ('_smoke' if SMOKE_TEST else '')
+print('results ->', OUT)
+"""),
+    md("""
+## Train and score
+
+Each training runs in its own process, one per GPU. Finished trainings are kept, so a stopped run continues when this
+notebook's own output is attached.
+"""),
+    code("""
+import time, torch
+def configs(seeds, dev, epochs=None):
+    out = []
+    for model in reversed(MODELS):      # ours first: it takes longest
+        for seed in seeds:
+            for disease in sorted(counts):
+                extra = dict(OURS, epochs=OUR_EPOCHS, repo_dir=SAM2UNET, size=SIZE, checkpoint=CKPT, warm_start=V2) if model == 'ours' else {}
+                c = PdsConfig(data_root=str(PDS), out_dir=OUT, model=model, disease=disease, seed=seed, dev=dev, **extra)
+                if epochs:
+                    c.epochs = epochs[model == 'ours']
+                out.append(c)
+    return out
+
+GPUS = torch.cuda.device_count()
+cfgs = configs([0], True, epochs=(40, 20)) if SMOKE_TEST else configs(SEEDS, False)
+for d in sorted(counts):
+    tr, te = split_records([r for r in records if r.disease == d], 0, SMOKE_TEST)
+    print(d, '| train', len(tr), '| scored', len(te), '| first scored:', [r.image.name for r in te[:4]])
+t0 = time.time()
+failed = run_all(cfgs, GPUS)
+print(f'{len(cfgs)} trainings, {(time.time() - t0) / 60:.0f} min on {GPUS} GPUs, failed: {failed}')
+
+if SMOKE_TEST:      # time for the real run, from the seconds per photo measured here
+    need = 0.0
+    for c in cfgs:
+        r = json.load(open(f'{OUT}/{c.name}.json'))
+        need += r['minutes'] / c.epochs * (OUR_EPOCHS if c.model == 'ours' else 200) * 48 / r['train_photos'] * len(SEEDS)
+    print(f'real run: about {need / GPUS / 60:.1f} hours')
+"""),
+    md("""
+## Result
+
+The rows marked *(paper)* are copied from Table 2 of the paper. The others are the mean over the diseases and then over
+the draws, with all pixels of a test part counted together, in percent.
+"""),
+    code("""
+res = table(OUT, dev=SMOKE_TEST)
+if SMOKE_TEST:
+    print('SHORT TEST: few epochs, scored on training photos that were left out. Not a result.')
+print_table(res)
+json.dump(res, open(f'{OUT}/summary_table.json', 'w'), indent=2)
+assert not failed, f'these trainings failed: {failed}'
+"""),
+    md("## Examples (draw 0)"),
+    code("""
+import matplotlib.pyplot as plt, numpy as np
+from PIL import Image
+from agricl.data.pdsnets import load_image, load_label
+fig, ax = plt.subplots(len(counts), 4, figsize=(13, 3.3 * len(counts)), squeeze=False)
+for row, d in zip(ax, sorted(counts)):
+    _, te = split_records([r for r in records if r.disease == d], 0, SMOKE_TEST)
+    label = load_label(te[0])
+    tag = f"{d.replace(' ', '_')}_0" + ('_dev' if SMOKE_TEST else '') + f'_{te[0].image.stem}.png'
+    shots = [(d, load_image(te[0], label.shape[::-1])), ('true label', label * 127),
+             ('LinkNet', Image.open(f'{OUT}/linknet_{tag}')), ('ours', Image.open(f'{OUT}/ours_{tag}'))]
+    for a, (t, im) in zip(row, shots):
+        a.imshow(im, cmap=None if t == d else 'gray', vmin=0, vmax=255); a.set_title(t, fontsize=10); a.axis('off')
+plt.tight_layout(); fig.savefig(f'{OUT}/examples.png', dpi=110); plt.show()
+"""),
+    md("""
+## How to read it
+* `linknet` close to *LinkNet (paper)*, 86.19 on spots, means our test is about as hard as theirs. If it is clearly
+  higher or lower, compare `ours` with our own `linknet` rows, not with the paper's numbers.
+* We may say that we beat the paper only if `ours` is above both its number and our own LinkNet runs.
+"""),
+])

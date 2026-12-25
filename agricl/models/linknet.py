@@ -33,7 +33,7 @@ class DecoderBlock(nn.Module):
 
 
 class LinkNet18(nn.Module):
-    def __init__(self, pretrained: bool = True) -> None:
+    def __init__(self, pretrained: bool = True, classes: int = 1) -> None:
         super().__init__()
         r = resnet18(weights=ResNet18_Weights.IMAGENET1K_V1 if pretrained else None)
         self.stem = nn.Sequential(r.conv1, r.bn1, r.relu, r.maxpool)  # /4
@@ -44,7 +44,7 @@ class LinkNet18(nn.Module):
             nn.ConvTranspose2d(64, 32, 3, stride=2, padding=1, output_padding=1, bias=False),
             nn.BatchNorm2d(32), nn.ReLU(inplace=True),
             _cbr(32, 32, 3),
-            nn.Conv2d(32, 1, 1),
+            nn.Conv2d(32, classes, 1),
         )
 
     def forward(self, x):
