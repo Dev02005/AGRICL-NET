@@ -38,6 +38,7 @@ from .metrics import dice
 from .models.sam2unet import LesionSAM2UNet, structure_loss
 from .train_lesion import _as_tuple, _load_trainable, _trainable_state, evaluate, predict_mask
 
+MAX_SKIPPED = 30  # skipped steps in a row before training stops: the GPU number range should settle long before
 SIZE_GROUPS = ((0.0, 5.0), (5.0, 15.0), (15.0, 30.0), (30.0, 100.01))  # lesion share of the photo, percent
 
 
@@ -209,7 +210,7 @@ class FlipAverage(torch.nn.Module):
 
 @torch.no_grad()
 def best_threshold(model, records, img_size: int, device: str,
-                   tries=(0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7)) -> tuple[float, float]:
+                   tries=(0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85)) -> tuple[float, float]:
     """(cut-off with the best mean Dice, that Dice). Use validation photos only, never the test photos."""
     model.to(device).eval()
     scores = np.zeros((len(records), len(tries)))
@@ -287,10 +288,10 @@ def train(cfg: V2Config, splits: dict, model: torch.nn.Module | None = None) -> 
         torch.save(_trainable_state(model), out / "best.pt")
         print(f"before training: val dice {best:.4f} at {cfg.img_size} px")
 
-    t_run = time.time()
+    t_run, stuck = time.time(), 0
     for epoch in range(start, cfg.epochs):
         model.train()
-        t0, total, n = time.time(), 0.0, 0
+        t0, total, n, skipped = time.time(), 0.0, 0, 0
         for i, batch in enumerate(loader):
             x = batch["image"].to(device, non_blocking=True)
             y = batch["mask"].to(device, non_blocking=True)
@@ -301,11 +302,18 @@ def train(cfg: V2Config, splits: dict, model: torch.nn.Module | None = None) -> 
             scaler.scale(loss).backward()
             scaler.unscale_(opt)
             torch.nn.utils.clip_grad_norm_(params, 1.0)
+            before = scaler.get_scale()
             scaler.step(opt)
             scaler.update()
-            sched.step()
-            if ema:
-                ema.update(model)
+            if scaler.get_scale() < before:  # numbers too large for half precision: this step changed nothing
+                skipped, stuck = skipped + 1, stuck + 1
+                if stuck >= MAX_SKIPPED:
+                    raise RuntimeError(f"{stuck} training steps in a row were skipped: the model is not learning")
+            else:
+                stuck = 0
+                sched.step()
+                if ema:
+                    ema.update(model)
             total, n = total + loss.item(), n + 1
             if i % 200 == 0:
                 print(f"  epoch {epoch + 1} step {i}/{len(loader)} loss {loss.item():.4f}")
@@ -315,7 +323,7 @@ def train(cfg: V2Config, splits: dict, model: torch.nn.Module | None = None) -> 
         val, _ = evaluate(model, splits["val"], cfg.img_size, device, full_res=False)
         marked = healthy_marked(model, splits["healthy_val"][:200], cfg.img_size, device)
         rec = {"epoch": epoch + 1, "train_loss": total / max(n, 1), "seconds_per_step": 60 * train_min / max(n, 1),
-               "minutes": (time.time() - t0) / 60, "val_mean_dice": val["mean_dice"], "val_mean_iou": val["mean_iou"],
+               "skipped_steps": skipped, "minutes": (time.time() - t0) / 60, "val_mean_dice": val["mean_dice"], "val_mean_iou": val["mean_iou"],
                "val_healthy_marked": float(np.mean(marked)) if marked else None}
         history.append(rec)
         print(json.dumps(rec))

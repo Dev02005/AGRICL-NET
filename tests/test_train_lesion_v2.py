@@ -182,6 +182,56 @@ def test_train_resume_and_compare(tmp_path):
     assert res["new"]["test_seen_no_copies"]["images"] == 0 and res["new"]["unseen_no_copies"]["images"] == 1
 
 
+class FakeScaler:
+    """A GPU loss scaler that skips the first `bad` steps, the way half precision does at the start."""
+
+    def __init__(self, bad):
+        self.bad, self.value = bad, 65536.0
+
+    def __call__(self, *args, **kwargs):
+        return self
+
+    def is_enabled(self):
+        return False
+
+    def scale(self, loss):
+        return loss
+
+    def unscale_(self, opt):
+        pass
+
+    def get_scale(self):
+        return self.value
+
+    def step(self, opt):
+        self.skip = self.bad > 0
+        if not self.skip:
+            opt.step()
+
+    def update(self):
+        if self.skip:
+            self.bad, self.value = self.bad - 1, self.value / 2
+
+    def state_dict(self):
+        return {}
+
+
+def test_skipped_steps_are_counted_and_a_stuck_run_stops(tmp_path, monkeypatch):
+    root, healthy = make_data(tmp_path)
+    cfg = V2Config(str(root), str(tmp_path / "a"), img_size=32, batch_size=2, epochs=2, lr=0.05, workers=0)
+    s = build_splits(cfg, healthy)
+    monkeypatch.setattr(torch.amp, "GradScaler", FakeScaler(3))
+    train(cfg, s, Tiny())
+    hist = json.loads((tmp_path / "a" / "history.json").read_text())
+    assert sum(h.get("skipped_steps", 0) for h in hist) == 3
+    ck = torch.load(tmp_path / "a" / "last.pt", weights_only=True)
+    assert ck["ema_steps"] == ck["sched"]["last_epoch"] == 1  # 2 epochs x 2 steps, 3 of them skipped
+    cfg.out_dir, cfg.epochs = str(tmp_path / "b"), 50
+    monkeypatch.setattr(torch.amp, "GradScaler", FakeScaler(10**6))
+    with pytest.raises(RuntimeError, match="not learning"):
+        train(cfg, s, Tiny())
+
+
 def test_time_limit_stops_after_an_epoch(tmp_path):
     root, healthy = make_data(tmp_path)
     cfg = V2Config(str(root), str(tmp_path / "out"), img_size=32, batch_size=2, epochs=5, workers=0, amp=False,

@@ -1362,7 +1362,7 @@ IMG_SIZE = 512      # must be a multiple of 32
 BATCH = 8           # split over both GPUs; the model check halves it if memory runs out
 EPOCHS = 20
 MAX_HOURS = 8.0     # stops cleanly after the epoch that passes this (Kaggle sessions end at 12 hours)
-SMOKE_TEST = True   # True: 40 photos per split, 1 epoch. Set False for the real run.
+SMOKE_TEST = True   # True: 40 photos per split, 10 short epochs. Set False for the real run.
 """),
     *BASE_SETUP[:-2],
     *SAM2_SETUP,
@@ -1391,7 +1391,7 @@ if not os.path.exists(f'{DATA}/dataset.csv'):
 
 cfg = V2Config(
     data_root=DATA, out_dir=OUT, repo_dir=SAM2UNET, size=SIZE, checkpoint=CKPT, warm_start=V1,
-    img_size=IMG_SIZE, batch_size=BATCH, epochs=1 if SMOKE_TEST else EPOCHS, max_hours=MAX_HOURS,
+    img_size=IMG_SIZE, batch_size=BATCH, epochs=10 if SMOKE_TEST else EPOCHS, max_hours=MAX_HOURS,
     limit=40 if SMOKE_TEST else 0, workers=os.cpu_count())
 FULL_TRAIN = len(lesion_splits(DATA)['train'])
 splits = lesion_splits(DATA, limit=cfg.limit)
@@ -1437,7 +1437,13 @@ torch.cuda.empty_cache()
 """),
     md("## Train (resumes automatically)"),
     code("""
+import json
 model = train(cfg, splits)
+hist = json.load(open(f'{OUT}/history.json'))[1:]
+print('train loss:', [round(h['train_loss'], 2) for h in hist], '| skipped steps:', [h['skipped_steps'] for h in hist])
+if SMOKE_TEST:   # measured with real photos, so it includes loading them
+    sec = sorted(h['seconds_per_step'] for h in hist[1:])[len(hist[1:]) // 2]
+    print(f'real run: {sec:.2f} s per step x {steps} steps x {EPOCHS} epochs = {sec * steps * EPOCHS / 3600:.1f} hours of training')
 """),
     md("""
 ## Old model against new model, on the same test photos
