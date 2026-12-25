@@ -1,4 +1,5 @@
 import json
+import random
 
 import numpy as np
 import pytest
@@ -7,6 +8,7 @@ from PIL import Image
 torch = pytest.importorskip("torch")
 
 from agricl.data.healthy import Item  # noqa: E402
+from agricl import train_lesion_v2 as v2  # noqa: E402
 from agricl.metrics import dice  # noqa: E402
 from agricl.train_lesion_v2 import (FlipAverage, MixedLesionDataset, V2Config, WeightAverage,  # noqa: E402
                                     best_threshold, build_splits, compare, dice_loss,  # noqa: E402
@@ -238,3 +240,54 @@ def test_time_limit_stops_after_an_epoch(tmp_path):
                    max_hours=0)
     train(cfg, build_splits(cfg, healthy), Tiny())
     assert len(json.loads((tmp_path / "out" / "history.json").read_text())) == 2  # epoch 0 and epoch 1
+
+
+def test_training_in_parts(tmp_path, monkeypatch):
+    root, healthy = make_data(tmp_path)
+    cfg = V2Config(str(root), str(tmp_path / "out"), img_size=32, batch_size=2, epochs=5, lr=0.05, workers=0, amp=False)
+    s = build_splits(cfg, healthy)
+    calls, first_draw = [], []
+
+    def fresh(job, out_dir, cfg, splits):  # the same part, without the new process
+        calls.append(cfg.part_epochs)
+        train(cfg, splits, Tiny())
+        first_draw.append(random.random())
+        return -9 if len(calls) == 1 else 0  # killed after its last epoch was saved: must simply continue
+
+    monkeypatch.setattr(v2, "_fresh", fresh)
+    v2.train_in_parts(cfg, s, part_epochs=2)
+    hist = json.loads((tmp_path / "out" / "history.json").read_text())
+    assert [h["epoch"] for h in hist] == [0, 1, 2, 3, 4, 5] and calls == [2, 2, 2]
+    assert len(set(first_draw)) == 3  # every part draws other photos
+    assert not (tmp_path / "out" / "last.tmp").exists()
+    ck = torch.load(tmp_path / "out" / "last.pt", weights_only=True)
+    assert ck["sched"]["last_epoch"] == 5 * 2  # the learning rate goes on where the part before stopped
+    v2.train_in_parts(cfg, s)  # finished: nothing to do
+    assert len(calls) == 3
+    monkeypatch.setattr(v2, "_fresh", lambda *a, **k: 1)
+    cfg.epochs = 6
+    with pytest.raises(RuntimeError, match="epoch 6"):
+        v2.train_in_parts(cfg, s)
+
+
+def test_jobs_run_in_a_new_process(tmp_path, capfd):
+    """The real new process: it reads the job, runs it, and its messages and failures come back."""
+    root, healthy = make_data(tmp_path)
+    cfg = V2Config(str(root), str(tmp_path / "out"), repo_dir=str(tmp_path / "no-such-repo"), img_size=32, workers=0)
+    s = build_splits(cfg, healthy)
+    assert v2._fresh("train", cfg.out_dir, cfg=cfg, splits=s) != 0  # no SAM2 code here, so loading the model fails
+    shown = capfd.readouterr().out
+    assert "'train': 4" in shown and "Traceback" in shown
+    assert not list((tmp_path / "out").glob("*.pkl"))
+
+
+def test_score_adds_to_the_results(tmp_path, monkeypatch):
+    root, healthy = make_data(tmp_path)
+    cfg = V2Config(str(root), str(tmp_path / "out"), img_size=32, workers=0)
+    s = build_splits(cfg, healthy)
+    (tmp_path / "out").mkdir()
+    monkeypatch.setattr(v2, "load_model", lambda cfg, path: Tiny())
+    for name in ("v1", "v2"):
+        v2.score(cfg, s, name, "x.pt", 32, {"p6.png"})
+    res = json.loads((tmp_path / "out" / "results.json").read_text())
+    assert set(res) == {"v1", "v1_flips", "v2", "v2_flips"} and "unseen_no_copies" in res["v2_flips"]

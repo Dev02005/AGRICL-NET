@@ -19,9 +19,13 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import pickle
 import random
+import subprocess
+import sys
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -62,6 +66,7 @@ class V2Config:
     zoom_min: float = 0.4  # smallest part: 40% of the width and height
     ema: float = 0.999  # running average of the weights; 0 turns it off
     max_hours: float = 8.0  # stop cleanly after the epoch that passes this
+    part_epochs: int = 0  # >0: train() returns after this many epochs, see train_in_parts()
     workers: int = 4
     amp: bool = True
     limit: int = 0  # >0: at most this many photos per split, for a smoke test
@@ -239,10 +244,29 @@ def healthy_marked(model, paths: list[Path], img_size: int, device: str) -> list
     return [100.0 * float(predict_mask(model, open_photo(p), img_size, device).mean()) for p in paths]
 
 
+def ram_gb() -> float | None:
+    """Memory of this process and its data workers, in GB (None without psutil)."""
+    try:
+        import psutil
+    except ImportError:
+        return None
+    me, total = psutil.Process(), 0
+    for p in [me, *me.children(recursive=True)]:
+        try:
+            total += p.memory_info().rss
+        except psutil.Error:
+            pass  # a worker that just ended
+    return round(total / 2**30, 2)
+
+
+def seed_all(seed: int) -> None:
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+
+
 def train(cfg: V2Config, splits: dict, model: torch.nn.Module | None = None) -> torch.nn.Module:
-    random.seed(cfg.seed)
-    np.random.seed(cfg.seed)
-    torch.manual_seed(cfg.seed)
+    seed_all(cfg.seed)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     out = Path(cfg.out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -280,6 +304,7 @@ def train(cfg: V2Config, splits: dict, model: torch.nn.Module | None = None) -> 
             ema.avg = {k: v.to(device) for k, v in ck["ema"].items()}
             ema.steps = ck["ema_steps"]
         start, best, history = ck["epoch"], ck["best"], ck["history"]
+        seed_all(cfg.seed + start)  # or every resumed part would draw the same photos again
         print(f"resumed after epoch {start}, best val dice {best:.4f}")
     else:  # epoch 0: the warm-started model itself, so "best" can never be worse than where we began
         val, _ = evaluate(model, splits["val"], cfg.img_size, device, full_res=False)
@@ -317,14 +342,15 @@ def train(cfg: V2Config, splits: dict, model: torch.nn.Module | None = None) -> 
             total, n = total + loss.item(), n + 1
             if i % 200 == 0:
                 print(f"  epoch {epoch + 1} step {i}/{len(loader)} loss {loss.item():.4f}")
-        train_min = (time.time() - t0) / 60
+        train_min, ram_train = (time.time() - t0) / 60, ram_gb()
         if ema:  # score and save the averaged weights
             ema.swap(model)
         val, _ = evaluate(model, splits["val"], cfg.img_size, device, full_res=False)
         marked = healthy_marked(model, splits["healthy_val"][:200], cfg.img_size, device)
         rec = {"epoch": epoch + 1, "train_loss": total / max(n, 1), "seconds_per_step": 60 * train_min / max(n, 1),
                "skipped_steps": skipped, "minutes": (time.time() - t0) / 60, "val_mean_dice": val["mean_dice"], "val_mean_iou": val["mean_iou"],
-               "val_healthy_marked": float(np.mean(marked)) if marked else None}
+               "val_healthy_marked": float(np.mean(marked)) if marked else None,
+               "ram_gb_after_training": ram_train, "ram_gb_after_validation": ram_gb()}
         history.append(rec)
         print(json.dumps(rec))
         if val["mean_dice"] > best:
@@ -333,15 +359,79 @@ def train(cfg: V2Config, splits: dict, model: torch.nn.Module | None = None) -> 
             print(f"  new best val dice {best:.4f}")
         if ema:  # back to the training weights
             ema.swap(model)
+        tmp = out / "last.tmp"  # written next to last.pt and then swapped in, so a crash cannot leave half a file
         torch.save({"model": _trainable_state(model), "opt": opt.state_dict(), "sched": sched.state_dict(),
                     "scaler": scaler.state_dict(), "epoch": epoch + 1, "best": best, "history": history,
                     "ema": {k: v.cpu() for k, v in ema.avg.items()} if ema else {},
-                    "ema_steps": ema.steps if ema else 0}, last)
+                    "ema_steps": ema.steps if ema else 0}, tmp)
+        os.replace(tmp, last)
         (out / "history.json").write_text(json.dumps(history, indent=2))
         if (time.time() - t_run) / 3600 > cfg.max_hours:
             print(f"stopped after epoch {epoch + 1}: over {cfg.max_hours} hours (attach this output to continue)")
             break
+        if cfg.part_epochs and epoch + 1 - start >= cfg.part_epochs:
+            break
     return model
+
+
+# ------------------------------------------------------------------ fresh processes
+# The first full run on Kaggle was stopped in epoch 11 because the computer's memory was full. A process gives
+# all its memory back when it ends, so training runs a few epochs per process and each model is scored in its own.
+def _run_job(path: str) -> None:
+    job, kwargs = pickle.loads(Path(path).read_bytes())
+    {"train": train, "score": score}[job](**kwargs)
+
+
+def _fresh(job: str, out_dir: str | Path, **kwargs) -> int:
+    """Run train() or score() in a new process, show what it prints, return its exit code."""
+    path = Path(out_dir) / f"{job}_job.pkl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(pickle.dumps((job, kwargs)))
+    root = str(Path(__file__).resolve().parent.parent)
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, (root, os.environ.get("PYTHONPATH"))))}
+    cmd = [sys.executable, "-u", "-c", "import sys; from agricl.train_lesion_v2 import _run_job; _run_job(sys.argv[1])", str(path)]
+    with subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace") as p:
+        for line in p.stdout:
+            print(line, end="", flush=True)
+    path.unlink()
+    return p.returncode
+
+
+def _epochs_done(out_dir: str | Path) -> int:
+    h = Path(out_dir) / "history.json"
+    return json.loads(h.read_text())[-1]["epoch"] if h.exists() else 0
+
+
+def train_in_parts(cfg: V2Config, splits: dict, part_epochs: int = 3) -> None:
+    """train() with a fresh process every part_epochs epochs. A part that is killed is continued from its last
+    finished epoch; a part that fails before finishing one stops the run."""
+    t0, done = time.time(), _epochs_done(cfg.out_dir)
+    while done < cfg.epochs and (time.time() - t0) / 3600 <= cfg.max_hours:
+        rc = _fresh("train", cfg.out_dir, cfg=replace(cfg, part_epochs=part_epochs), splits=splits)
+        before, done = done, _epochs_done(cfg.out_dir)
+        if done <= before:
+            raise RuntimeError(f"training stopped in epoch {before + 1} (exit code {rc}), see the messages above")
+        if rc:
+            print(f"this part ended early (exit code {rc}): continuing after epoch {done}")
+
+
+def score(cfg: V2Config, splits: dict, name: str, weights: str, size: int, copied: set[str] = frozenset()) -> None:
+    """Score one model plainly (name) and with mirrored copies + chosen cut-off (name_flips) into results.json."""
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    model = load_model(cfg, weights)
+    compare(cfg, splits, {name: (model, size)}, copied)
+    t, d = best_threshold(FlipAverage(model), splits["val"], size, device)
+    print(f"{name}: cut-off {t} chosen on validation photos (Dice {d:.3f})")
+    compare(cfg, splits, {f"{name}_flips": (FlipAverage(model, t), size)}, copied)
+    print("memory in use, GB:", ram_gb())
+
+
+def score_fresh(cfg: V2Config, splits: dict, name: str, weights: str, size: int, copied: set[str] = frozenset()) -> dict:
+    """score() in its own process. Returns everything in results.json so far."""
+    rc = _fresh("score", cfg.out_dir, cfg=cfg, splits=splits, name=name, weights=str(weights), size=size, copied=set(copied))
+    if rc:
+        raise RuntimeError(f"scoring {name} failed (exit code {rc}), see the messages above")
+    return json.loads((Path(cfg.out_dir) / "results.json").read_text())
 
 
 # ------------------------------------------------------------------ comparison
@@ -372,10 +462,12 @@ def dice_report(rows: list[dict]) -> dict:
 def compare(cfg: V2Config, splits: dict, models: dict[str, tuple[torch.nn.Module, int]],
             copied: set[str] = frozenset()) -> dict:
     """models: name -> (model, input size). Same photos, full resolution, for every model.
-    copied: test photos that notebook 01 also had in training; "<split>_no_copies" leaves them out."""
+    copied: test photos that notebook 01 also had in training; "<split>_no_copies" leaves them out.
+    Models already in results.json under another name are kept."""
     device = "cuda" if torch.cuda.is_available() else "cpu"
     out = Path(cfg.out_dir)
-    results = {}
+    done = out / "results.json"
+    results = json.loads(done.read_text()) if done.exists() else {}
     for name, (model, size) in models.items():
         model.to(device)
         res = {}
@@ -392,5 +484,5 @@ def compare(cfg: V2Config, splits: dict, models: dict[str, tuple[torch.nn.Module
         results[name] = res
         print(name, json.dumps(res))
         model.to("cpu")
-    (out / "results.json").write_text(json.dumps(results, indent=2))
+        done.write_text(json.dumps(results, indent=2))
     return results

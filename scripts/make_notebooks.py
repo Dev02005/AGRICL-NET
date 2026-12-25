@@ -1380,7 +1380,7 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from agricl.data.combined import copied_photos, lesion_splits
 from agricl.data.plantseg import resized_copy
-from agricl.train_lesion_v2 import FlipAverage, V2Config, best_threshold, compare, load_model, total_loss, train
+from agricl.train_lesion_v2 import V2Config, load_model, score_fresh, total_loss, train_in_parts
 
 DATA = f'{WORK}/data/agricl_dataset'
 if not os.path.exists(f'{DATA}/dataset.csv'):
@@ -1435,10 +1435,16 @@ print(f'{sec:.2f} s per step x {steps} steps = {sec * steps / 60:.0f} min per ep
       f'{sec * steps * EPOCHS / 3600:.1f} hours for {EPOCHS} epochs (without validation)')
 torch.cuda.empty_cache()
 """),
-    md("## Train (resumes automatically)"),
+    md("""
+## Train (resumes automatically)
+
+Every 3 epochs run in a fresh process, so memory cannot fill up over the hours. To continue a run that was stopped,
+attach **this notebook's own output** as well (*File > Add input > Notebook Output*).
+"""),
     code("""
 import json
-model = train(cfg, splits)
+gc.collect(); torch.cuda.empty_cache()
+train_in_parts(cfg, splits)
 hist = json.load(open(f'{OUT}/history.json'))[1:]
 print('train loss:', [round(h['train_loss'], 2) for h in hist], '| skipped steps:', [h['skipped_steps'] for h in hist])
 if SMOKE_TEST:   # measured with real photos, so it includes loading them
@@ -1456,16 +1462,9 @@ if SMOKE_TEST:   # measured with real photos, so it includes loading them
 * `healthy_test`: how much of a healthy photo is wrongly marked (best: 0).
 """),
     code("""
-del model
-torch.cuda.empty_cache()
-old_m, new_m = load_model(cfg, V1), load_model(cfg, f'{OUT}/best.pt')
-models = {'v1_352': (old_m, 352), 'v2_512': (new_m, IMG_SIZE)}
-for name, (m, size) in list(models.items()):   # the same extra steps for the old model, so the comparison is fair
-    t, d = best_threshold(FlipAverage(m), splits['val'], size, 'cuda')
-    print(f'{name}: cut-off {t} chosen on validation photos (Dice {d:.3f})')
-    models[name + '_flips'] = (FlipAverage(m, t), size)
-    m.to('cpu')
-results = compare(cfg, splits, models, copied=copied_photos(DATA))
+copied = copied_photos(DATA)   # both models get the same extra steps (mirrored copies, own cut-off): a fair comparison
+score_fresh(cfg, splits, 'v1_352', V1, 352, copied)
+results = score_fresh(cfg, splits, 'v2_512', f'{OUT}/best.pt', IMG_SIZE, copied)
 for split in ('test_seen', 'test_seen_no_copies', 'unseen', 'unseen_no_copies'):
     if not results['v2_512'].get(split, {}).get('images'):
         continue
