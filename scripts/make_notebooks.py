@@ -1866,3 +1866,142 @@ assert not failed, f'these folds failed: {failed}'
 * These are studio photos of single leaves. The accuracy does not carry over to field photos.
 """),
 ])
+
+
+# ================================================================ 14
+write("14_stronger_disease_model.ipynb", [
+    md("""
+# AgriCL-Net, step 14: a stronger disease model, against base paper 2 (PlantHealthNet)
+
+PlantHealthNet (Iqbal, IEEE Access, 2025) names 115 PlantSeg diseases with **85.6%** top-1 accuracy and reports a
+**Dice of 94.7** for marking the diseased area inside a box. Ours so far: 78.9% and 75.8.
+
+**Two things that must be compared fairly**
+* The paper's model sees the **whole photo**. Our 78.9% was measured on a crop around the true lesions. So every model
+  is scored on the whole photo (`whole`), on a crop around what our own lesion model finds (`own`), on both together
+  (`both`) and on the true crop (`true`).
+* The paper marks the disease **inside a box**. Ours searches the whole photo. Here our lesion model is also scored
+  inside boxes. `fill_box` and `fill_boxes` use no model at all: they show how much Dice the true box gives away.
+
+| Job | Network | Diseases | Training photos |
+| --- | --- | --- | --- |
+| `old` | Swin-T, 224 px, notebook 03 | 112 | PlantSeg |
+| `control` | Swin-T, 224 px, plain training on whole photos | 115 | PlantSeg |
+| `fair` | Swin-B, 384 px | 115 | PlantSeg |
+| `main` | Swin-B, 384 px | 112 | PlantSeg and diseased PlantWild photos |
+
+`control` and `fair` learn the three held-out diseases, so they must never be used in the app or for unseen-disease
+results. Copies of test and validation photos are kept out of all training.
+
+**Rules, fixed before any test photo was scored:** weights after the last epoch, no choice made on test photos; the
+short test only scores validation photos.
+
+**Needs:** GPU T4 x2, Internet on, and *Add Input > Notebook Output*: **notebooks 03, 10 and 11**. The PlantWild photos
+(CC BY-NC-ND 4.0) are fetched by the notebook, used for training only and not saved with the results.
+"""),
+    md("## Settings"),
+    code("""
+SIZE = 'l'
+SMOKE_TEST = True      # True: a few steps, scored on some validation photos. Set False for the real run.
+SKIP_FILES = ('*_rows.json',)
+"""),
+    *BASE_SETUP[:4],
+    *SAM2_SETUP,
+    md("## Photos"),
+    code("""
+!pip -q install timm
+import json, time, zipfile, torch
+from agricl.data.combined import load_rows
+from agricl.models.classifier import SWIN_T, build_classifier
+from agricl.train_diseases import CONTROL, MAIN, SWIN_B, DiseaseConfig, plantwild_classes, prepare, print_results
+from agricl.train_pdsnets import run_all
+
+V2 = f'{DRIVE}/runs/lesion_v2_{SIZE}_512/best.pt'
+OLD = f'{DRIVE}/runs/classifier_swin_tiny_patch4_window7_224/best.pt'
+for path, n in ((V2, 10), (OLD, 3)):
+    assert os.path.exists(path), f'attach the output of notebook {n} (Add Input > Notebook Output)'
+
+SET = f'{WORK}/data/agricl_dataset'
+if not os.path.exists(f'{SET}/dataset.csv'):
+    found = sorted(glob.glob('/kaggle/input/**/agricl_dataset.zip', recursive=True))
+    assert found, 'attach the output of notebook 11 (Add Input > Notebook Output)'
+    with zipfile.ZipFile(found[0]) as z:
+        z.extractall(SET)
+
+PW_ZIP = f'{CACHE}/plantwild.zip'
+if not os.path.exists(PW_ZIP):
+    !wget -q -O "{PW_ZIP}" "https://huggingface.co/datasets/uqtwei2/PlantWild/resolve/main/plantwild.zip"
+diseases = sorted({r['disease'] for r in load_rows(SET) if r['source'] == 'plantseg'})
+with zipfile.ZipFile(PW_ZIP) as z:
+    names = [n for n in z.namelist() if n.startswith('plantwild/images/') and not n.endswith('/')]
+    folders = sorted({n.split('/')[2] for n in names})
+    matched = plantwild_classes(folders, diseases)
+    z.extractall(f'{WORK}/data', members=[n for n in names if n.split('/')[2] in matched])
+print(len(folders), 'PlantWild folders,', len(matched), 'used')
+print('not used:', [f for f in folders if f not in matched and not f.endswith(' leaf')])
+
+LIST = f'{WORK}/samples.json'
+info = prepare(SET, LIST, f'{WORK}/data/plantwild', cache=f'{WORK}/small')
+print(json.dumps(info, indent=1))
+OUT = f'{DRIVE}/runs/diseases' + ('_smoke' if SMOKE_TEST else '')
+print('results ->', OUT)
+"""),
+    md("""
+## Step 1: our lesion model on the test photos
+
+It gives the crops for `own`, and Dice in and without boxes. No training here.
+"""),
+    code("""
+GPUS = max(1, torch.cuda.device_count())
+lesion = dict(repo_dir=SAM2UNET, size=SIZE, checkpoint=CKPT, weights=V2, img_size=512)
+t0 = time.time()
+failed = run_all([DiseaseConfig(LIST, OUT, job='boxes', dev=SMOKE_TEST, shard=k, shards=GPUS, lesion=lesion) for k in range(GPUS)],
+                 GPUS, module='agricl.train_diseases')
+assert not failed, failed
+print(f'{(time.time() - t0) / 60:.0f} min')
+"""),
+    md("## Step 2: train and score the disease models\n\nOne process per model, one per GPU. Finished models are kept."),
+    code("""
+for net in (SWIN_T, SWIN_B):      # fetch the ImageNet weights once, before the processes start
+    build_classifier(2, net)
+full = [DiseaseConfig(LIST, OUT, job='main', **MAIN), DiseaseConfig(LIST, OUT, job='fair'), DiseaseConfig(LIST, OUT, job='control', **CONTROL),
+        DiseaseConfig(LIST, OUT, job='old', net=SWIN_T, img_size=224, batch_size=32, weights=OLD)]
+cfgs = full
+if SMOKE_TEST:
+    from dataclasses import replace
+    cfgs = [replace(c, dev=True, epochs=2, draws=320, part_epochs=1) for c in full]
+t0 = time.time()
+failed = run_all(cfgs, GPUS, module='agricl.train_diseases')
+print(f'{len(cfgs)} models, {(time.time() - t0) / 60:.0f} min on {GPUS} GPUs, failed: {failed}')
+
+if SMOKE_TEST and not failed:      # time for the real run, from the seconds per photo measured here
+    trained = sum(n for k, n in info['parts'].items() if k.startswith('plantseg train'))
+    hours = {}
+    for c, f in zip(cfgs[:3], full):
+        h = json.load(open(f'{OUT}/{c.name}/history.json'))
+        hours[f.job] = f.epochs * (f.draws or trained) * h[-1]['seconds'] / 320 / 3600
+    print('real run, hours of training per model:', {k: round(v, 2) for k, v in hours.items()})
+"""),
+    md("## Result"),
+    code("""
+if SMOKE_TEST:
+    print('SHORT TEST: a few steps, scored on some validation photos. Not a result.')
+res = print_results(OUT, dev=SMOKE_TEST)
+json.dump(res, open(f'{OUT}/summary_table.json', 'w'), indent=1)
+assert not failed, f'these models failed: {failed}'
+"""),
+    code("""
+for job in ('fair', 'main'):      # the diseases that are named worst, from the whole photo
+    d = res['diseases'].get(job, {}).get('by_disease', {})
+    print(job, *(f'  {n}: {100 * a:.0f}% of {k}' for n, (k, a) in sorted(d.items(), key=lambda x: x[1][1])[:20]), sep='\\n')
+"""),
+    md("""
+## How to read it
+* We may say that we beat 85.6% only if `fair` is above it in the row **views, whole**. That is the paper's own task.
+  `main` uses more photos and 112 diseases, and `true` gets help from the answer: give them only with that remark.
+* `control` far above or below 85.6 means that our test is easier or harder than theirs. The paper does not give its
+  photo list, so it may not be exactly the same test.
+* `photo` and `own_box` get no help. `true_box` and `true_boxes` are told where the disease is. If they are close to
+  `fill_box` or `fill_boxes`, the box did most of the work. Never show them without these rows.
+"""),
+])
