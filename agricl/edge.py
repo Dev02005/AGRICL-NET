@@ -4,11 +4,13 @@ Runs the distilled students (LinkNet-ResNet18 lesion model, MobileNetV3
 classifier), FP32 or INT8, with the colour-index leaf mask, so it fits a
 Raspberry Pi or Jetson. No Grad-CAM here (it needs gradients).
 
-Edge bundle layout (written by notebook 06):
+Edge bundle layout (written by notebook 15; notebook 06 wrote it without "view"):
     edge_bundle.json   {"lesion": {"onnx", "img_size"},
-                        "classifier": {"onnx", "img_size", "classes", "calibration"},
+                        "classifier": {"onnx", "img_size", "classes", "calibration", "view"},
                         "plant_check": {"onnx", "config"}}   (optional, notebook 09)
     *.onnx, classes.json, calibration.json, plant_check.json
+"view" is what the classifier gets to see: "own" (the crop around the lesions,
+the default), "whole" (the whole photo) or "both" (the average of the two).
 Preprocessing matches training: PIL resize (bilinear for lesions, bicubic for
 the classifier) and ImageNet normalisation.
 """
@@ -36,6 +38,7 @@ from .visualize import overlay_masks
 
 MEAN = np.array([0.485, 0.456, 0.406], np.float32)
 STD = np.array([0.229, 0.224, 0.225], np.float32)
+VIEWS = ("own", "whole", "both")
 
 Model = Callable[[np.ndarray], np.ndarray]  # (1,3,S,S) float32 -> output array
 
@@ -69,12 +72,17 @@ def lesion_from_logits(logits: np.ndarray, out_hw: tuple[int, int]) -> np.ndarra
     return (np.asarray(up) > 0).astype(np.uint8)
 
 
+def average_views(own: np.ndarray, whole: np.ndarray) -> np.ndarray:
+    """Scores of the view "both": the logarithm of the average probability, so a temperature works on it as well."""
+    return np.log(np.clip((softmax(own) + softmax(whole)) / 2, 1e-12, 1))
+
+
 class EdgePredictor:
     def __init__(self, bundle_dir: str | Path | None = None, *, lesion_model: Model | None = None,
                  classifier: Model | None = None, classes: list[str] | None = None,
                  temperature: float = 1.0, threshold: float = 0.0,
                  lesion_size: int = 352, cls_size: int = 224, threads: int | None = None,
-                 plant_checker: Callable | None = None) -> None:
+                 plant_checker: Callable | None = None, view: str = "own") -> None:
         if bundle_dir is not None:
             d = Path(bundle_dir)
             cfg = json.loads((d / "edge_bundle.json").read_text())
@@ -85,14 +93,25 @@ class EdgePredictor:
             cal = json.loads((d / cls["calibration"]).read_text())
             temperature, threshold = float(cal["temperature"]), float(cal["unknown_threshold"])
             lesion_size, cls_size = int(les["img_size"]), int(cls["img_size"])
+            view = cls.get("view", "own")  # bundles made before notebook 15 have no view
             if "plant_check" in cfg:
                 plant_checker = PlantChecker.from_bundle(d, cfg["plant_check"], threads)
         if lesion_model is None or classifier is None or not classes:
             raise ValueError("give a bundle_dir, or lesion_model, classifier and classes")
+        if view not in VIEWS:
+            raise ValueError(f"view must be one of {VIEWS}, not {view!r}")
         self.lesion_model, self.classifier, self.classes = lesion_model, classifier, classes
         self.temperature, self.threshold = temperature, threshold
-        self.lesion_size, self.cls_size = lesion_size, cls_size
+        self.lesion_size, self.cls_size, self.view = lesion_size, cls_size, view
         self.plant_checker = plant_checker  # None: no plant and health check (older bundles)
+
+    def name_scores(self, img: Image.Image, crop_box: tuple[int, int, int, int]) -> np.ndarray:
+        """(1, classes) scores before softmax, from the view of the photo this bundle was measured with."""
+        run = lambda part: np.asarray(self.classifier(to_input(part, self.cls_size, Image.BICUBIC)), np.float64).reshape(1, -1)
+        if self.view == "whole":
+            return run(img)
+        own = run(img.crop(crop_box))
+        return own if self.view == "own" else average_views(own, run(img))
 
     def diagnose(self, img: Image.Image, explain: bool = False) -> Diagnosis:
         t = {}
@@ -111,8 +130,7 @@ class EdgePredictor:
 
         s = time.perf_counter()
         crop_box = roi_box(lesion)
-        logits = self.classifier(to_input(img.crop(crop_box), self.cls_size, Image.BICUBIC))
-        probs = softmax(np.asarray(logits, np.float32).reshape(1, -1), self.temperature)[0]
+        probs = softmax(self.name_scores(img, crop_box), self.temperature)[0]
         t["classify"] = time.perf_counter() - s
 
         check = None

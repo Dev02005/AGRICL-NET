@@ -27,7 +27,7 @@ from PIL import Image
 
 from .calibration import auroc, fit_temperature, macro_f1, softmax, threshold_at_tpr, topk_accuracy
 from .data.plantseg import open_photo
-from .edge import OnnxModel, lesion_from_logits, to_input
+from .edge import VIEWS, OnnxModel, average_views, lesion_from_logits, to_input
 from .leaf import vegetation_mask
 from .metrics import dice
 from .plant_check import PlantCheck, PlantChecker, combine
@@ -36,7 +36,6 @@ from .severity import compute_severity
 
 LARGER_GAIN = 0.01  # the larger, slower input is used only if it is at least 1 point better on validation photos
 INT8_LOSS = 0.01  # INT8 is used only if it costs at most 1 point there
-VIEWS = ("own", "whole", "both")
 SIZE_GROUPS = ((0, 5), (5, 15), (15, 30), (30, 101))  # diseased share of the photo, percent
 
 
@@ -126,7 +125,7 @@ def scores(rows: list[dict], lesion: str, disease: str, view: str) -> np.ndarray
     own = lambda: np.array([r["own"][f"{lesion}|{disease}"] for r in rows], float)
     whole = lambda: np.array([r["whole"][disease] for r in rows], float)
     if view == "both":
-        return np.log(np.clip((softmax(own()) + softmax(whole())) / 2, 1e-12, 1))
+        return average_views(own(), whole())
     return own() if view == "own" else whole() if view == "whole" else np.array([r["true"][disease] for r in rows], float)
 
 
@@ -248,14 +247,14 @@ def live_system(bundle: str | Path, classes: list[str]) -> tuple[dict, dict, dic
     cal = json.loads((b / c["classifier"]["calibration"]).read_text())
     known = json.loads((b / c["classifier"]["classes"]).read_text())
     assert sorted(known) == sorted(classes), "the live app knows other diseases"
-    s = {"lesion": "live", "disease": "live", "view": "own", "temperature": cal["temperature"], "unknown_threshold": cal["unknown_threshold"]}
+    s = {"lesion": "live", "disease": "live", "view": c["classifier"].get("view", "own"), "temperature": cal["temperature"], "unknown_threshold": cal["unknown_threshold"]}
     return {"live": [str(b / c["lesion"]["onnx"]), c["lesion"]["img_size"]]}, {
         "live": [str(b / c["classifier"]["onnx"]), c["classifier"]["img_size"], [known.index(n) for n in classes]]}, s
 
 
 def write_bundle(out: str | Path, live: str | Path, choice: dict, models: dict[str, dict], classes: list[str]) -> Path:
     """A folder the app can use: the chosen models and the live plant check. "view" says what the disease model must
-    see. The app does not read it yet: until it does, it always uses own."""
+    see; EdgePredictor reads it."""
     out, live = Path(out), Path(live)
     out.mkdir(parents=True, exist_ok=True)
     cfg = {"plant_check": json.loads((live / "edge_bundle.json").read_text())["plant_check"]}

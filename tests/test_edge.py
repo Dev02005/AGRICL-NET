@@ -65,6 +65,30 @@ def test_edge_predictor_unknown_when_flat_logits():
     assert p.diagnose(leaf_photo()).decision.status == "unknown"
 
 
+def test_views_of_the_classifier():
+    """own: the crop. whole: the photo. both: the average probability of the two."""
+    seen = []
+
+    def classifier(x):  # the whole photo has soil on the right, the crop has none there
+        whole = (x[0, 2, :, -1] * STD[2] + MEAN[2]).mean() > 0.22
+        seen.append("whole" if whole else "own")
+        return np.array([[0.0, 3.0, 0.0] if whole else [2.0, 0.0, 0.0]], np.float32)
+
+    make = lambda **k: EdgePredictor(lesion_model=fake_lesion_model, classifier=classifier, classes=CLASSES, lesion_size=64, **k)
+    p = {}
+    for view, runs in ((None, ["own"]), ("own", ["own"]), ("whole", ["whole"]), ("both", ["own", "whole"])):
+        seen.clear()
+        d = make(**({"view": view} if view else {})).diagnose(leaf_photo())
+        assert seen == runs
+        p[view] = dict(d.decision.top3)
+    assert p[None] == p["own"] and max(p["own"], key=p["own"].get) == "a rust"
+    assert max(p["whole"], key=p["whole"].get) == "b blight"
+    for c in CLASSES:
+        assert p["both"][c] == pytest.approx((p["own"][c] + p["whole"][c]) / 2, abs=1e-5)
+    with pytest.raises(ValueError, match="view"):
+        make(view="true")
+
+
 def test_edge_predictor_needs_models():
     with pytest.raises(ValueError):
         EdgePredictor()

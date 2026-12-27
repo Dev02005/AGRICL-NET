@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from agricl.edge import EdgePredictor
+from agricl.edge import EdgePredictor, OnnxModel, to_input
 from agricl.small_eval import (LookConfig, app_answers, choose, live_system, look, photo_lists, print_report, read_rows, report, scores,
                                write_bundle)
 
@@ -137,8 +137,26 @@ def test_bundle_can_be_used_by_the_app(tmp_path):
     b = write_bundle(tmp_path / "b", live, choice, models, known)
     img = Image.open(live.parent / "examples" / "tomato_late_blight.jpg")
     old, new = EdgePredictor(live).diagnose(img), EdgePredictor(b).diagnose(img)
-    assert old.decision == new.decision and (old.lesion == new.lesion).all()
+    assert (old.lesion == new.lesion).all() and EdgePredictor(b).view == "both"
     assert json.loads((b / "edge_bundle.json").read_text())["classifier"]["view"] == "both"
+
+
+def test_the_app_names_a_photo_as_the_comparison_did():
+    """The numbers of notebook 15 hold for the app only if both work out the view "both" in the same way."""
+    pytest.importorskip("onnxruntime")
+    from pathlib import Path
+    from agricl.calibration import softmax
+    live = Path(__file__).resolve().parent.parent / "deploy" / "edge_bundle"
+    known = json.loads((live / "classes.json").read_text())
+    les, dis, s = live_system(live, known)
+    app, model = EdgePredictor(live), dis["live"][0]
+    assert app.view == s["view"] == "both"
+    img = Image.open(live.parent / "examples" / "apple_scab.jpg").convert("RGB")
+    box = app.diagnose(img).crop_box
+    one = lambda part: OnnxModel(model)(to_input(part, 224, Image.BICUBIC)).ravel().tolist()
+    row = {"own": {"live|live": one(img.crop(box))}, "whole": {"live": one(img)}}
+    want = softmax(scores([row], "live", "live", "both"), s["temperature"])
+    assert np.allclose(softmax(app.name_scores(img, box), app.temperature), want, atol=1e-5)
 
 
 def test_config_survives_the_command_line():

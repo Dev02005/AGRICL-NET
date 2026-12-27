@@ -1,16 +1,17 @@
 {
+  "plant_check": {
+    "onnx": "plant_check.onnx",
+    "config": "plant_check.json"
+  },
   "lesion": {
-    "onnx": "lesion_int8.onnx",
+    "onnx": "lesion_fp32.onnx",
     "img_size": 352
   },
   "classifier": {
     "onnx": "classifier_fp32.onnx",
     "img_size": 224,
     "classes": "classes.json",
-    "calibration": "calibration.json"
-  },
-  "plant_check": {
-    "onnx": "plant_check.onnx",
-    "config": "plant_check.json"
+    "calibration": "calibration.json",
+    "view": "both"
   }
 }
