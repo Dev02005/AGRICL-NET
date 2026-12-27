@@ -1,7 +1,13 @@
 import numpy as np
 from PIL import Image
 
-from agricl.data.plantseg import load_image, load_lesion_mask, load_records, resized_copy, split_seen_unseen
+from agricl.data.plantseg import (
+    load_image,
+    load_lesion_mask,
+    load_records,
+    resized_copy,
+    split_seen_unseen,
+)
 
 HEADER = "Name,Index,Plant,Disease,Resolution,Label file,Mask ratio,URL,License,Split\n"
 
@@ -50,7 +56,9 @@ def test_resized_copy_keeps_mask_aligned(tmp_path):
     m[:, 500:] = 8  # right half is lesion
     Image.fromarray(m).save(root / "annotations" / "train" / "a.png")
     (root / "Metadata.csv").write_text(
-        HEADER + "a.jpg,7,Apple,apple scab,1000x500,a.png,0.5,http://x,CC-BY-NC,Training\n", encoding="utf-8")
+        HEADER + "a.jpg,7,Apple,apple scab,1000x500,a.png,0.5,http://x,CC-BY-NC,Training\n",
+        encoding="utf-8",
+    )
     small = resized_copy(load_records(root), tmp_path / "small", max_side=200)
     img = Image.open(small[0].image)
     mask = load_lesion_mask(small[0])
@@ -75,7 +83,9 @@ def test_exif_rotated_photo_matches_its_mask(tmp_path):
     m[:40, :] = 5  # after a 90 degree clockwise turn the stored left half is the top half
     Image.fromarray(m).save(root / "annotations" / "train" / "r.png")
     (root / "Metadata.csv").write_text(
-        HEADER + "r.jpg,4,Apple,apple scab,40x80,r.png,0.5,http://x,CC-BY-NC,Training\n", encoding="utf-8")
+        HEADER + "r.jpg,4,Apple,apple scab,40x80,r.png,0.5,http://x,CC-BY-NC,Training\n",
+        encoding="utf-8",
+    )
     rec = load_records(root)[0]
 
     img = np.array(load_image(rec))

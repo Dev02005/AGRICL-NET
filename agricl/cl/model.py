@@ -13,12 +13,18 @@ class IncrementalNet(nn.Module):
     """timm backbone (no head) + a bias-free linear head that grows each round.
     No bias keeps weight aligning (rescaling new-class rows) well defined."""
 
-    def __init__(self, n_classes: int, name: str = SWIN_T, pretrained: bool = True, drop_path: float = 0.1) -> None:
+    def __init__(
+        self, n_classes: int, name: str = SWIN_T, pretrained: bool = True, drop_path: float = 0.1
+    ) -> None:
         super().__init__()
         import timm
 
-        self.backbone = timm.create_model(name, pretrained=pretrained, num_classes=0, drop_path_rate=drop_path)
-        self.dim = getattr(self.backbone, "head_hidden_size", None) or self.backbone.num_features  # MobileNetV3: 1280, not 960
+        self.backbone = timm.create_model(
+            name, pretrained=pretrained, num_classes=0, drop_path_rate=drop_path
+        )
+        self.dim = (
+            getattr(self.backbone, "head_hidden_size", None) or self.backbone.num_features
+        )  # MobileNetV3: 1280, not 960
         self.head = nn.Linear(self.dim, n_classes, bias=False)
 
     @property
@@ -33,7 +39,9 @@ class IncrementalNet(nn.Module):
 
     def expand(self, n_new: int) -> None:
         old = self.head
-        new = nn.Linear(self.dim, old.out_features + n_new, bias=False).to(old.weight.device, old.weight.dtype)
+        new = nn.Linear(self.dim, old.out_features + n_new, bias=False).to(
+            old.weight.device, old.weight.dtype
+        )
         with torch.no_grad():
             new.weight[: old.out_features] = old.weight
         self.head = new
@@ -49,7 +57,9 @@ class IncrementalNet(nn.Module):
         return gamma
 
 
-def kd_loss(new_logits: torch.Tensor, old_logits: torch.Tensor, temperature: float = 2.0) -> torch.Tensor:
+def kd_loss(
+    new_logits: torch.Tensor, old_logits: torch.Tensor, temperature: float = 2.0
+) -> torch.Tensor:
     """Distillation on the old classes: KL(old || new) on softened outputs, x T^2
     (Hinton et al., 2015) so its gradient scale does not depend on T."""
     n_old = old_logits.shape[1]

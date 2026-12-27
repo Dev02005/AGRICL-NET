@@ -4,8 +4,19 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from agricl.data.combined import (FIELDS, Photo, build, copied_photos, fingerprint, is_held_out, item_photos, lesion_splits, load_rows,
-                                  pdsnets_photos, plantseg_photos)
+from agricl.data.combined import (
+    FIELDS,
+    Photo,
+    build,
+    copied_photos,
+    fingerprint,
+    is_held_out,
+    item_photos,
+    lesion_splits,
+    load_rows,
+    pdsnets_photos,
+    plantseg_photos,
+)
 from agricl.data.healthy import Item
 
 HEADER = "Name,Index,Plant,Disease,Resolution,Label file,Mask ratio,URL,License,Split\n"
@@ -20,10 +31,15 @@ def scene(seed, size=(96, 80)):
 @pytest.fixture
 def sources(tmp_path):
     ps, lines = tmp_path / "plantseg", [HEADER]
-    rows = [(1, "Training", "Wheat", "wheat leaf rust"), (2, "Validation", "Wheat", "wheat leaf rust"),
-            (3, "Test", "Wheat", "wheat leaf rust"), (3, "Training", "Garlic", "garlic rust"),  # copy of a test photo
-            (1, "Training", "Garlic", "garlic rust"),  # copy inside training, other name
-            (4, "Training", "Apple", "apple rust"), (4, "Training", "Wheat", "wheat stem rust")]  # copy of a held-out one
+    rows = [
+        (1, "Training", "Wheat", "wheat leaf rust"),
+        (2, "Validation", "Wheat", "wheat leaf rust"),
+        (3, "Test", "Wheat", "wheat leaf rust"),
+        (3, "Training", "Garlic", "garlic rust"),  # copy of a test photo
+        (1, "Training", "Garlic", "garlic rust"),  # copy inside training, other name
+        (4, "Training", "Apple", "apple rust"),
+        (4, "Training", "Wheat", "wheat stem rust"),
+    ]  # copy of a held-out one
     for i, (seed, split, plant, disease) in enumerate(rows):
         sd = {"Training": "train", "Validation": "val", "Test": "test"}[split]
         for k in ("images", "annotations"):
@@ -44,8 +60,12 @@ def sources(tmp_path):
     Image.fromarray(lab).save(pds / "a_label.png")
 
     items = []
-    for seed, folder, healthy, split in ((20, "Wheat___healthy", True, "train"), (21, "Wheat___brown_rust", False, "train"),
-                                         (22, "Wheat___yellow_rust", False, "train"), (23, "Wheat___healthy", True, "test")):
+    for seed, folder, healthy, split in (
+        (20, "Wheat___healthy", True, "train"),
+        (21, "Wheat___brown_rust", False, "train"),
+        (22, "Wheat___yellow_rust", False, "train"),
+        (23, "Wheat___healthy", True, "test"),
+    ):
         d = tmp_path / "mpd" / folder
         d.mkdir(parents=True, exist_ok=True)
         scene(seed, (2000, 1000)).save(d / f"{seed}.png")
@@ -62,10 +82,20 @@ def test_build(sources, tmp_path):
     assert tuple(rows[0]) == FIELDS and s["photos"] == len(rows) == 9 and s["unreadable"] == 1
     assert s["duplicates_removed"] == 3 and json.loads((root / "summary.json").read_text()) == s
     ps = {r["source_file"]: r for r in rows if r["source"] == "plantseg"}
-    assert set(ps) == {"train/p0.jpg", "val/p1.jpg", "test/p2.jpg", "train/p5.jpg"}  # held-out photos all kept
+    assert set(ps) == {
+        "train/p0.jpg",
+        "val/p1.jpg",
+        "test/p2.jpg",
+        "train/p5.jpg",
+    }  # held-out photos all kept
     assert ps["train/p5.jpg"]["split"] == "unseen" and ps["train/p0.jpg"]["label_conflict"] == "1"
-    assert ps["val/p1.jpg"]["label_conflict"] == "0" and ps["test/p2.jpg"]["source_url"] == "http://x/2"
-    assert copied_photos(root) == {ps[k]["image"][7:] for k in ("train/p0.jpg", "test/p2.jpg", "train/p5.jpg")}
+    assert (
+        ps["val/p1.jpg"]["label_conflict"] == "0"
+        and ps["test/p2.jpg"]["source_url"] == "http://x/2"
+    )
+    assert copied_photos(root) == {
+        ps[k]["image"][7:] for k in ("train/p0.jpg", "test/p2.jpg", "train/p5.jpg")
+    }
     for r in rows:
         img = Image.open(root / r["image"])
         assert img.size == (int(r["width"]), int(r["height"])) and r["license"]
@@ -73,10 +103,17 @@ def test_build(sources, tmp_path):
             assert Image.open(root / r["mask"]).size == img.size
         assert bool(r["mask"]) == (r["lesion_marks"] == "yes")
     pds = next(r for r in rows if r["source"] == "pdsnets")
-    assert (pds["plant"], pds["split"], float(pds["lesion_percent"])) == ("wheat", "unseen_leaf", 25)
+    assert (pds["plant"], pds["split"], float(pds["lesion_percent"])) == (
+        "wheat",
+        "unseen_leaf",
+        25,
+    )
     assert np.asarray(Image.open(root / pds["leaf_mask"])).mean() == pytest.approx(127.5)
     mpd = {r["disease"]: r for r in rows if r["source"] == "mpd"}
-    assert mpd["wheat brown rust"]["lesion_marks"] == "no" and mpd["wheat yellow rust"]["split"] == "unseen"
+    assert (
+        mpd["wheat brown rust"]["lesion_marks"] == "no"
+        and mpd["wheat yellow rust"]["split"] == "unseen"
+    )
     assert max(int(mpd["wheat brown rust"][k]) for k in ("width", "height")) == 100
     with pytest.raises(FileExistsError):
         build(sources, root)
@@ -85,15 +122,26 @@ def test_build(sources, tmp_path):
 def test_lesion_splits_use_only_known_marks(sources, tmp_path):
     build(sources, tmp_path / "out", max_side=100, workers=2)
     s = lesion_splits(tmp_path / "out")
-    assert {k: len(v) for k, v in s.items()} == {"train": 1, "val": 1, "test_seen": 1, "unseen": 1, "healthy_train": 1,
-                                                 "healthy_val": 0, "healthy_test": 1}
+    assert {k: len(v) for k, v in s.items()} == {
+        "train": 1,
+        "val": 1,
+        "test_seen": 1,
+        "unseen": 1,
+        "healthy_train": 1,
+        "healthy_val": 0,
+        "healthy_test": 1,
+    }
     assert s["train"][0].lesion_ratio == pytest.approx(0.5) and s["train"][0].index == 4
 
 
 def test_held_out_names():
     assert is_held_out("wheat", "wheat Yellow_Rust") and is_held_out("wheat", "wheat stripe rust")
-    assert is_held_out("apple", "cedar apple rust") and is_held_out("soybean", "soybean bacterial blight")
-    assert not is_held_out("wheat", "wheat brown rust") and not is_held_out("rice", "rice bacterial blight")
+    assert is_held_out("apple", "cedar apple rust") and is_held_out(
+        "soybean", "soybean bacterial blight"
+    )
+    assert not is_held_out("wheat", "wheat brown rust") and not is_held_out(
+        "rice", "rice bacterial blight"
+    )
 
 
 def test_fingerprint_same_photo_resized_and_recompressed(tmp_path):

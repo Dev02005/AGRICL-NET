@@ -13,11 +13,11 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from .calibration import topk_accuracy
-from .data.plantseg import load_image, load_lesion_mask
-from .edge import lesion_from_logits, to_input
+from ..diagnosis.calibration import topk_accuracy
+from ..data.plantseg import load_image, load_lesion_mask
+from ..diagnosis.edge import lesion_from_logits, to_input
 from .metrics import SegMeter
-from .roi import roi_box
+from ..diagnosis.roi import roi_box
 
 
 def lesion_inputs(records, size: int) -> list[np.ndarray]:
@@ -26,13 +26,22 @@ def lesion_inputs(records, size: int) -> list[np.ndarray]:
 
 def classifier_inputs(records, size: int) -> list[np.ndarray]:
     """Lesion-centred crops from the true masks, as during training."""
-    return [to_input(load_image(r).crop(roi_box(load_lesion_mask(r))), size, Image.BICUBIC) for r in records]
+    return [
+        to_input(load_image(r).crop(roi_box(load_lesion_mask(r))), size, Image.BICUBIC)
+        for r in records
+    ]
 
 
-def quantize_int8(fp32_path: str | Path, int8_path: str | Path, calibration: list[np.ndarray]) -> Path:
+def quantize_int8(
+    fp32_path: str | Path, int8_path: str | Path, calibration: list[np.ndarray]
+) -> Path:
     """Static INT8 quantization (QDQ format, per-channel weights) calibrated on real inputs."""
     from onnxruntime.quantization import (
-        CalibrationDataReader, QuantFormat, QuantType, quant_pre_process, quantize_static,
+        CalibrationDataReader,
+        QuantFormat,
+        QuantType,
+        quant_pre_process,
+        quantize_static,
     )
 
     class Reader(CalibrationDataReader):
@@ -45,8 +54,15 @@ def quantize_int8(fp32_path: str | Path, int8_path: str | Path, calibration: lis
 
     pre = Path(fp32_path).with_suffix(".pre.onnx")
     quant_pre_process(str(fp32_path), str(pre))
-    quantize_static(str(pre), str(int8_path), Reader(calibration), quant_format=QuantFormat.QDQ,
-                    per_channel=True, activation_type=QuantType.QUInt8, weight_type=QuantType.QInt8)
+    quantize_static(
+        str(pre),
+        str(int8_path),
+        Reader(calibration),
+        quant_format=QuantFormat.QDQ,
+        per_channel=True,
+        activation_type=QuantType.QUInt8,
+        weight_type=QuantType.QInt8,
+    )
     pre.unlink(missing_ok=True)
     return Path(int8_path)
 
@@ -89,8 +105,14 @@ def choose_precision(rows: list[dict], max_drop: float = 0.02) -> dict[str, str]
     only where the measured drop is small."""
     acc = {(r["model"], r["precision"]): float(r["accuracy"]) for r in rows}
     models = dict.fromkeys(r["model"] for r in rows)
-    return {m: "int8" if (m, "int8") in acc and acc[(m, "fp32")] - acc[(m, "int8")] <= max_drop else "fp32"
-            for m in models}
+    return {
+        m: (
+            "int8"
+            if (m, "int8") in acc and acc[(m, "fp32")] - acc[(m, "int8")] <= max_drop
+            else "fp32"
+        )
+        for m in models
+    }
 
 
 def rebuild_bundle(run_dir: str | Path, max_drop: float = 0.02) -> dict[str, str]:

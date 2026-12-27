@@ -33,12 +33,22 @@ from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler
 from torchvision import transforms as T
 from torchvision.transforms import InterpolationMode
 
-from .calibration import fit_temperature, softmax, threshold_at_tpr, topk_accuracy
-from .data.healthy import (Item, cap_items, fresh_items, fruitnet_items, fruits360_items, mpd_items,
-                           plantseg_items, plantwild_items, summary)
-from .data.lesion_dataset import MEAN, STD
-from .models.classifier import MOBILENET_V3, build_classifier
-from .plant_check import LABELS, OTHER
+from ..diagnosis.calibration import fit_temperature, softmax, threshold_at_tpr, topk_accuracy
+from ..data.healthy import (
+    Item,
+    cap_items,
+    fresh_items,
+    fruitnet_items,
+    fruits360_items,
+    mpd_items,
+    plantseg_items,
+    plantwild_items,
+    summary,
+)
+from ..data.lesion_dataset import MEAN, STD
+from ..models.classifier import MOBILENET_V3, build_classifier
+from .common import seed_all
+from ..diagnosis.plant_check import LABELS, OTHER
 
 DEFAULT_CAPS = {  # photos per (source, plant, healthy, split)
     "fruits360": {"train": 150, "val": 20, "test": 40},
@@ -56,7 +66,9 @@ class PlantCheckConfig:
     fruits360_root: str = ""
     fresh_root: str = ""
     fruitnet_root: str = ""
-    mpd_root: str = ""  # Multiple Plant Diseases: healthy wheat, rice, cabbage, cauliflower, cucumber leaves
+    mpd_root: str = (
+        ""  # Multiple Plant Diseases: healthy wheat, rice, cabbage, cauliflower, cucumber leaves
+    )
     cache_dir: str = "/tmp/plant-check-cache"  # resized copies of every photo
     model_name: str = MOBILENET_V3
     img_size: int = 224
@@ -80,9 +92,13 @@ class PlantCheckConfig:
 def list_photos(cfg: PlantCheckConfig) -> list[Item]:
     """Every source's photo list, capped per (source, plant, healthy, split). File lists only."""
     items = plantseg_items(cfg.plantseg_root)
-    for root, fn in ((cfg.plantwild_root, plantwild_items), (cfg.fruits360_root, fruits360_items),
-                     (cfg.fresh_root, fresh_items), (cfg.fruitnet_root, fruitnet_items),
-                     (cfg.mpd_root, mpd_items)):
+    for root, fn in (
+        (cfg.plantwild_root, plantwild_items),
+        (cfg.fruits360_root, fruits360_items),
+        (cfg.fresh_root, fresh_items),
+        (cfg.fruitnet_root, fruitnet_items),
+        (cfg.mpd_root, mpd_items),
+    ):
         if root:
             t0 = time.time()
             found = fn(root)
@@ -119,8 +135,11 @@ def _cache_one(it: Item, cache: Path, max_side: int) -> Item | None:
     return replace(it, path=dst)
 
 
-def cache_items(items: list[Item], cache_dir: str, max_side: int = 448, workers: int = 8) -> list[Item]:
-    """Resized copies on local disk (much faster to read each epoch). Unreadable files are dropped."""
+def cache_items(
+    items: list[Item], cache_dir: str, max_side: int = 448, workers: int = 8
+) -> list[Item]:
+    """Resized copies on local disk (much faster to read each epoch). Unreadable files are
+    dropped."""
     cache = Path(cache_dir)
     with ThreadPoolExecutor(workers) as ex:
         out = list(ex.map(lambda it: _cache_one(it, cache, max_side), items))
@@ -134,43 +153,67 @@ def gradient_background(size: int, rng: random.Random) -> Image.Image:
     a, b = (np.array([rng.randint(0, 255) for _ in range(3)], np.float32) for _ in range(2))
     t = np.linspace(0, 1, size, dtype=np.float32)[:, None, None]
     img = a * (1 - t) + b * t
-    img = np.repeat(img, size, axis=1) + np.random.default_rng(rng.randint(0, 2**31)).normal(0, 8, (size, size, 3))
+    img = np.repeat(img, size, axis=1) + np.random.default_rng(rng.randint(0, 2**31)).normal(
+        0, 8, (size, size, 3)
+    )
     return Image.fromarray(np.clip(img, 0, 255).astype(np.uint8))
 
 
-def composite(fruit: Image.Image, background: Image.Image | None, size: int, rng: random.Random) -> Image.Image:
-    """Paste a white-background fruit photo onto a blurred photo or a gradient, at a random size and place."""
+def composite(
+    fruit: Image.Image, background: Image.Image | None, size: int, rng: random.Random
+) -> Image.Image:
+    """Paste a white-background fruit photo onto a blurred photo or a gradient, at a random size
+    and place."""
     if background is None:
         bg = gradient_background(size, rng)
     else:
-        bg = background.convert("RGB").resize((size, size), Image.BILINEAR).filter(
-            ImageFilter.GaussianBlur(rng.uniform(4, 10)))
+        bg = (
+            background.convert("RGB")
+            .resize((size, size), Image.BILINEAR)
+            .filter(ImageFilter.GaussianBlur(rng.uniform(4, 10)))
+        )
     scale = rng.uniform(0.45, 0.95)
     s = max(8, int(size * scale))
     f = fruit.convert("RGB").resize((s, s), Image.BICUBIC)
     a = np.asarray(f, np.int16)
-    mask = Image.fromarray(((a.min(axis=2) < 235) * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(1))
+    mask = Image.fromarray(((a.min(axis=2) < 235) * 255).astype(np.uint8)).filter(
+        ImageFilter.GaussianBlur(1)
+    )
     x, y = rng.randint(0, size - s), rng.randint(0, size - s)
     bg.paste(f, (x, y), mask)
     return bg
 
 
 class PlantHealthDataset(Dataset):
-    def __init__(self, items: list[Item], size: int = 224, train: bool = False, composite_p: float = 0.0,
-                 backgrounds: list[Path] | None = None) -> None:
+    def __init__(
+        self,
+        items: list[Item],
+        size: int = 224,
+        train: bool = False,
+        composite_p: float = 0.0,
+        backgrounds: list[Path] | None = None,
+    ) -> None:
         self.items, self.size, self.train = list(items), size, train
         self.composite_p, self.backgrounds = composite_p, backgrounds or []
         self.label_of = {name: i for i, name in enumerate(LABELS)}
         norm = [T.ToTensor(), T.Normalize(MEAN, STD)]
         if train:
-            self.tf = T.Compose([
-                T.RandomResizedCrop(size, scale=(0.4, 1.0), interpolation=InterpolationMode.BICUBIC),
-                T.RandomHorizontalFlip(), T.RandomVerticalFlip(p=0.2),
-                T.ColorJitter(brightness=0.3, contrast=0.3, saturation=0.25, hue=0.03),
-                *norm, T.RandomErasing(p=0.2, scale=(0.02, 0.12)),
-            ])
+            self.tf = T.Compose(
+                [
+                    T.RandomResizedCrop(
+                        size, scale=(0.4, 1.0), interpolation=InterpolationMode.BICUBIC
+                    ),
+                    T.RandomHorizontalFlip(),
+                    T.RandomVerticalFlip(p=0.2),
+                    T.ColorJitter(brightness=0.3, contrast=0.3, saturation=0.25, hue=0.03),
+                    *norm,
+                    T.RandomErasing(p=0.2, scale=(0.02, 0.12)),
+                ]
+            )
         else:  # same squash-resize as the app (edge.to_input with bicubic)
-            self.tf = T.Compose([T.Resize((size, size), interpolation=InterpolationMode.BICUBIC), *norm])
+            self.tf = T.Compose(
+                [T.Resize((size, size), interpolation=InterpolationMode.BICUBIC), *norm]
+            )
 
     def __len__(self) -> int:
         return len(self.items)
@@ -191,7 +234,12 @@ class PlantHealthDataset(Dataset):
                 if self.backgrounds and rng.random() < 0.6:
                     bg = Image.open(rng.choice(self.backgrounds))
                 img = composite(img, bg, self.size + 32, rng)
-        return {"image": self.tf(img), "plant": self.label_of[it.plant], "healthy": float(it.healthy), "idx": i}
+        return {
+            "image": self.tf(img),
+            "plant": self.label_of[it.plant],
+            "healthy": float(it.healthy),
+            "idx": i,
+        }
 
 
 def make_sampler(items: list[Item], seed: int) -> WeightedRandomSampler:
@@ -203,8 +251,12 @@ def make_sampler(items: list[Item], seed: int) -> WeightedRandomSampler:
     if healthy.any() and (~healthy).any():
         w[healthy] *= 0.5 / w[healthy].sum()
         w[~healthy] *= 0.5 / w[~healthy].sum()
-    return WeightedRandomSampler(torch.tensor(w, dtype=torch.double), num_samples=len(items), replacement=True,
-                                 generator=torch.Generator().manual_seed(seed))
+    return WeightedRandomSampler(
+        torch.tensor(w, dtype=torch.double),
+        num_samples=len(items),
+        replacement=True,
+        generator=torch.Generator().manual_seed(seed),
+    )
 
 
 # ----------------------------------------------------------------- train
@@ -212,9 +264,12 @@ def build_model(cfg: PlantCheckConfig, pretrained: bool = True):
     return build_classifier(len(LABELS) + 1, cfg.model_name, pretrained=pretrained, drop_path=0.05)
 
 
-def loss_fn(out: torch.Tensor, plant: torch.Tensor, healthy: torch.Tensor, cfg: PlantCheckConfig) -> torch.Tensor:
-    return (F.cross_entropy(out[:, :-1], plant, label_smoothing=cfg.label_smoothing)
-            + cfg.health_weight * F.binary_cross_entropy_with_logits(out[:, -1], healthy))
+def loss_fn(
+    out: torch.Tensor, plant: torch.Tensor, healthy: torch.Tensor, cfg: PlantCheckConfig
+) -> torch.Tensor:
+    return F.cross_entropy(
+        out[:, :-1], plant, label_smoothing=cfg.label_smoothing
+    ) + cfg.health_weight * F.binary_cross_entropy_with_logits(out[:, -1], healthy)
 
 
 @torch.no_grad()
@@ -247,9 +302,7 @@ def prepare(cfg: PlantCheckConfig, items: list[Item] | None = None) -> dict[str,
 
 
 def train(cfg: PlantCheckConfig, splits: dict[str, list[Item]]):
-    random.seed(cfg.seed)
-    np.random.seed(cfg.seed)
-    torch.manual_seed(cfg.seed)
+    seed_all(cfg.seed)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     out = Path(cfg.out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -257,16 +310,33 @@ def train(cfg: PlantCheckConfig, splits: dict[str, list[Item]]):
     (out / "labels.json").write_text(json.dumps(list(LABELS), indent=1))
 
     backgrounds = [it.path for it in splits["train"] if it.source in ("plantseg", "plantwild")]
-    train_ds = PlantHealthDataset(splits["train"], cfg.img_size, train=True, composite_p=cfg.composite_p,
-                                  backgrounds=backgrounds)
-    loader = DataLoader(train_ds, batch_size=cfg.batch_size, sampler=make_sampler(splits["train"], cfg.seed),
-                        num_workers=cfg.workers, pin_memory=device == "cuda",
-                        drop_last=len(train_ds) > cfg.batch_size, persistent_workers=cfg.workers > 0)
+    train_ds = PlantHealthDataset(
+        splits["train"],
+        cfg.img_size,
+        train=True,
+        composite_p=cfg.composite_p,
+        backgrounds=backgrounds,
+    )
+    loader = DataLoader(
+        train_ds,
+        batch_size=cfg.batch_size,
+        sampler=make_sampler(splits["train"], cfg.seed),
+        num_workers=cfg.workers,
+        pin_memory=device == "cuda",
+        drop_last=len(train_ds) > cfg.batch_size,
+        persistent_workers=cfg.workers > 0,
+    )
     model = build_model(cfg).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
     steps, warm = cfg.epochs * len(loader), cfg.warmup_epochs * len(loader)
     sched = torch.optim.lr_scheduler.LambdaLR(
-        opt, lambda s: (s + 1) / max(warm, 1) if s < warm else 0.5 * (1 + math.cos(math.pi * (s - warm) / max(steps - warm, 1))))
+        opt,
+        lambda s: (
+            (s + 1) / max(warm, 1)
+            if s < warm
+            else 0.5 * (1 + math.cos(math.pi * (s - warm) / max(steps - warm, 1)))
+        ),
+    )
     scaler = torch.amp.GradScaler("cuda", enabled=cfg.amp and device == "cuda")
 
     start, best, history = 0, -1.0, []
@@ -288,7 +358,9 @@ def train(cfg: PlantCheckConfig, splits: dict[str, list[Item]]):
             plant = b["plant"].to(device, non_blocking=True)
             healthy = b["healthy"].float().to(device, non_blocking=True)
             opt.zero_grad(set_to_none=True)
-            with torch.autocast(device_type=device, dtype=torch.float16, enabled=scaler.is_enabled()):
+            with torch.autocast(
+                device_type=device, dtype=torch.float16, enabled=scaler.is_enabled()
+            ):
                 logits = model(x).float()
             loss = loss_fn(logits, plant, healthy, cfg)
             scaler.scale(loss).backward()
@@ -303,17 +375,32 @@ def train(cfg: PlantCheckConfig, splits: dict[str, list[Item]]):
         lv, pv, hv = collect(model, splits["val"], cfg, device)
         plant_acc = topk_accuracy(lv[:, :-1], pv, 1)
         health_acc = balanced_accuracy(lv[:, -1] > 0, hv > 0.5)
-        rec = {"epoch": epoch + 1, "train_loss": total / max(n, 1), "minutes": (time.time() - t0) / 60,
-               "val_plant_top1": plant_acc, "val_health_balanced_acc": health_acc,
-               "val_score": (plant_acc + health_acc) / 2}
+        rec = {
+            "epoch": epoch + 1,
+            "train_loss": total / max(n, 1),
+            "minutes": (time.time() - t0) / 60,
+            "val_plant_top1": plant_acc,
+            "val_health_balanced_acc": health_acc,
+            "val_score": (plant_acc + health_acc) / 2,
+        }
         history.append(rec)
         print(json.dumps(rec))
         if rec["val_score"] > best:
             best = rec["val_score"]
             torch.save(model.state_dict(), out / "best.pt")
             print(f"  new best val score {best:.4f}")
-        torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(),
-                    "scaler": scaler.state_dict(), "epoch": epoch + 1, "best": best, "history": history}, last)
+        torch.save(
+            {
+                "model": model.state_dict(),
+                "opt": opt.state_dict(),
+                "sched": sched.state_dict(),
+                "scaler": scaler.state_dict(),
+                "epoch": epoch + 1,
+                "best": best,
+                "history": history,
+            },
+            last,
+        )
         (out / "history.json").write_text(json.dumps(history, indent=2))
     return model
 
@@ -342,11 +429,13 @@ def group_report(logits, plant_y, health_y, items, t, plant_thr, health_thr) -> 
     p_healthy = 1 / (1 + np.exp(-logits[:, -1]))
     called_healthy = p_healthy >= health_thr
     healthy = health_y > 0.5
-    rep = {"photos": len(items),
-           "plant_top1": float((pred == plant_y).mean()),
-           "plant_top3": topk_accuracy(logits[:, :-1], plant_y, 3),
-           "called_healthy": float(called_healthy.mean()),
-           "health_correct": float((called_healthy == healthy).mean())}
+    rep = {
+        "photos": len(items),
+        "plant_top1": float((pred == plant_y).mean()),
+        "plant_top3": topk_accuracy(logits[:, :-1], plant_y, 3),
+        "called_healthy": float(called_healthy.mean()),
+        "health_correct": float((called_healthy == healthy).mean()),
+    }
     known = plant_y != other
     if known.any():
         rep["recognised_and_right"] = float((recognised & (pred == plant_y))[known].mean())
@@ -371,8 +460,13 @@ def final_report(cfg: PlantCheckConfig, splits: dict[str, list[Item]], model=Non
     known = (pv != other) & (pval.argmax(1) == pv)  # recognised-plant photos the model gets right
     plant_thr = threshold_at_tpr(pval.max(1)[known], cfg.plant_tpr) if known.any() else 0.0
     health_thr = best_health_threshold(1 / (1 + np.exp(-lv[:, -1])), hv > 0.5)
-    settings = {"labels": list(LABELS), "img_size": cfg.img_size, "temperature": t,
-                "plant_threshold": plant_thr, "healthy_threshold": health_thr}
+    settings = {
+        "labels": list(LABELS),
+        "img_size": cfg.img_size,
+        "temperature": t,
+        "plant_threshold": plant_thr,
+        "healthy_threshold": health_thr,
+    }
     (out / "plant_check.json").write_text(json.dumps(settings, indent=2))
 
     results = {"settings": settings, "groups": {}, "per_plant": {}}
@@ -381,26 +475,34 @@ def final_report(cfg: PlantCheckConfig, splits: dict[str, list[Item]], model=Non
         for source in sorted({it.source for it in splits.get(split, [])}):
             items = [it for it in splits[split] if it.source == source]
             lt, pt, ht = collect(model, items, cfg, device)
-            results["groups"][f"{split}/{source}"] = group_report(lt, pt, ht, items, t, plant_thr, health_thr)
+            results["groups"][f"{split}/{source}"] = group_report(
+                lt, pt, ht, items, t, plant_thr, health_thr
+            )
             if split == "test":
                 all_test.append((lt, pt, ht))
     if all_test:
         lt = np.concatenate([a[0] for a in all_test])
         pt = np.concatenate([a[1] for a in all_test])
         ht = np.concatenate([a[2] for a in all_test])
-        results["test_all"] = group_report(lt, pt, ht, list(range(len(pt))), t, plant_thr, health_thr)
+        results["test_all"] = group_report(
+            lt, pt, ht, list(range(len(pt))), t, plant_thr, health_thr
+        )
         pred = softmax(lt[:, :-1], t).argmax(1)
         for c, name in enumerate(LABELS):
             m = pt == c
             if m.any():
-                results["per_plant"][name] = {"photos": int(m.sum()), "plant_top1": float((pred[m] == c).mean())}
+                results["per_plant"][name] = {
+                    "photos": int(m.sum()),
+                    "plant_top1": float((pred[m] == c).mean()),
+                }
     (out / "results.json").write_text(json.dumps(results, indent=2))
     print(json.dumps(results, indent=2))
     return results
 
 
 def export(cfg: PlantCheckConfig, bundle_dir: str | Path, model=None) -> Path:
-    """plant_check.onnx + plant_check.json into bundle_dir, and a check that ONNX matches PyTorch."""
+    """plant_check.onnx + plant_check.json into bundle_dir, and a check that ONNX matches
+    PyTorch."""
     from .edge_train import export_onnx
 
     out, bundle = Path(cfg.out_dir), Path(bundle_dir)
@@ -416,7 +518,9 @@ def export(cfg: PlantCheckConfig, bundle_dir: str | Path, model=None) -> Path:
     x = torch.randn(2, 3, cfg.img_size, cfg.img_size)
     with torch.no_grad():
         ref = model.eval().cpu()(x).numpy()
-    got = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"]).run(None, {"input": x.numpy()})[0]
+    got = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"]).run(
+        None, {"input": x.numpy()}
+    )[0]
     diff = float(np.abs(ref - got).max())
     print(f"ONNX {path.stat().st_size / 2**20:.1f} MB, max difference from PyTorch {diff:.2e}")
     assert diff < 1e-3, "ONNX output differs from PyTorch"

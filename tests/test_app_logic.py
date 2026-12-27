@@ -5,27 +5,30 @@ import numpy as np
 import pytest
 from PIL import Image, ImageFilter
 
-from agricl.advice import DISCLAIMER, advice_for, disease_type
-from agricl.decision import decide
-from agricl.quality import check_quality, laplacian_variance
-from agricl.visualize import heatmap, overlay_heatmap, overlay_masks
+from agricl.diagnosis.advice import DISCLAIMER, advice_for, disease_type
+from agricl.diagnosis.decision import decide
+from agricl.diagnosis.quality import check_quality, laplacian_variance
+from agricl.diagnosis.visualize import heatmap, overlay_heatmap, overlay_masks
 
 CLASSES_CSV = Path(__file__).resolve().parent.parent / "data" / "plantseg_classes.csv"
 
 
 # ------------------------------------------------------------------ advice
-@pytest.mark.parametrize("name,kind", [
-    ("tomato mosaic virus", "vector"),
-    ("grapevine leafroll disease", "vector"),
-    ("cabbage black rot", "bacterial"),
-    ("grape black rot", "fungal"),
-    ("cucumber bacterial wilt", "bacterial"),
-    ("banana panama disease", "wilt"),
-    ("bell pepper blossom end rot", "physiological"),
-    ("wheat stripe rust", "fungal"),
-    ("tomato yellow leaf curl virus", "vector"),
-    ("peach leaf curl", "fungal"),
-])
+@pytest.mark.parametrize(
+    "name,kind",
+    [
+        ("tomato mosaic virus", "vector"),
+        ("grapevine leafroll disease", "vector"),
+        ("cabbage black rot", "bacterial"),
+        ("grape black rot", "fungal"),
+        ("cucumber bacterial wilt", "bacterial"),
+        ("banana panama disease", "wilt"),
+        ("bell pepper blossom end rot", "physiological"),
+        ("wheat stripe rust", "fungal"),
+        ("tomato yellow leaf curl virus", "vector"),
+        ("peach leaf curl", "fungal"),
+    ],
+)
 def test_disease_types(name, kind):
     assert disease_type(name) == kind
 

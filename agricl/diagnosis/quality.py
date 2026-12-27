@@ -25,8 +25,13 @@ def laplacian_variance(gray: np.ndarray) -> float:
     return float(lap.var())
 
 
-def check_quality(img: Image.Image, min_sharpness: float = 30.0, min_brightness: float = 40.0,
-                  max_brightness: float = 225.0, min_side: int = 128) -> QualityResult:
+def check_quality(
+    img: Image.Image,
+    min_sharpness: float = 30.0,
+    min_brightness: float = 40.0,
+    max_brightness: float = 225.0,
+    min_side: int = 128,
+) -> QualityResult:
     issues = []
     if min(img.size) < min_side:
         issues.append(f"The photo is very small ({img.width}x{img.height}); use a larger photo.")

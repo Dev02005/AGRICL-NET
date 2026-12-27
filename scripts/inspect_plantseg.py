@@ -13,7 +13,12 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-PDSNETS_DISEASES = ["soybean bacterial blight", "wheat stripe rust", "cedar apple rust", "apple rust"]
+PDSNETS_DISEASES = [
+    "soybean bacterial blight",
+    "wheat stripe rust",
+    "cedar apple rust",
+    "apple rust",
+]
 
 
 def main(root: str) -> None:
@@ -37,12 +42,16 @@ def main(root: str) -> None:
     print("fewest images:", counts[:5])
     print("most images:", counts[-5:])
     totals = np.array([c for c, _ in counts])
-    print(f"images per disease: median {np.median(totals):.0f}, min {totals.min()}, max {totals.max()}")
+    print(
+        f"images per disease: median {np.median(totals):.0f}, min {totals.min()}, max {totals.max()}"
+    )
     print("diseases with < 10 test images:", sum(1 for d in per_split if per_split[d]["Test"] < 10))
 
     ratio = np.array([float(r["Mask ratio"]) for r in rows])
-    print(f"lesion share of whole image: median {np.median(ratio):.3f}, "
-          f"p90 {np.percentile(ratio, 90):.3f}, max {ratio.max():.3f}")
+    print(
+        f"lesion share of whole image: median {np.median(ratio):.3f}, "
+        f"p90 {np.percentile(ratio, 90):.3f}, max {ratio.max():.3f}"
+    )
 
     print("\ntop plants:", plants.most_common(10))
 

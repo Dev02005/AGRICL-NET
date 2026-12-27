@@ -6,11 +6,23 @@ import torch
 from PIL import Image
 
 from agricl.data.pdsnets import load_records
-from agricl.metrics import dice
+from agricl.evaluation.metrics import dice
 from agricl.models.leaf_spot_net import LeafSpotNet
 from agricl.models.linknet import LinkNet18
-from agricl.train_pdsnets import (CLASSES, PdsConfig, augment, confusion, f1_iou, load_photos, run, run_all,
-                                  soft_dice_loss, split_records, summarize, table)
+from agricl.training.train_pdsnets import (
+    CLASSES,
+    PdsConfig,
+    augment,
+    confusion,
+    f1_iou,
+    load_photos,
+    run,
+    run_all,
+    soft_dice_loss,
+    split_records,
+    summarize,
+    table,
+)
 
 
 @pytest.fixture
@@ -22,7 +34,7 @@ def root(tmp_path):
         for i in range(10):
             img, lab = np.zeros((64, 64, 3), np.uint8), np.zeros((64, 64), np.uint8)
             img[10:54, 10:54], lab[10:54, 10:54] = (30, 160, 30), 127
-            img[20 + i:32 + i, 24:40], lab[20 + i:32 + i, 24:40] = (200, 40, 20), 255
+            img[20 + i : 32 + i, 24:40], lab[20 + i : 32 + i, 24:40] = (200, 40, 20), 255
             Image.fromarray(img).save(f / f"p{i}.jpg", quality=95)
             Image.fromarray(lab).save(f / f"p{i}_label.png")
     return tmp_path / "Dataset"
@@ -93,7 +105,17 @@ def test_leaf_spot_net_answers_at_full_size():
 def test_training_learns_and_writes_the_result(root, tmp_path):
     out = tmp_path / "out"
     for model, net, epochs in (("linknet", None, 12), ("ours", LeafSpotNet(FakeBase()), 30)):
-        cfg = PdsConfig(str(root), str(out), model, "apple rust", img_size=64, epochs=epochs, batch_size=3, lr=3e-3, ema=0.9)
+        cfg = PdsConfig(
+            str(root),
+            str(out),
+            model,
+            "apple rust",
+            img_size=64,
+            epochs=epochs,
+            batch_size=3,
+            lr=3e-3,
+            ema=0.9,
+        )
         res = run(cfg, net)
         assert res["loss"][-1] < 0.7 * res["loss"][0] and res["plain"]["photos"] == 4
         assert res["plain"]["f1"]["spots"] > 0.4
@@ -103,8 +125,11 @@ def test_training_learns_and_writes_the_result(root, tmp_path):
 
 def test_run_all_uses_processes_and_table_averages(root, tmp_path, capsys):
     out = tmp_path / "out"
-    cfgs = [PdsConfig(str(root), str(out), "linknet", d, seed=s, img_size=64, epochs=1, batch_size=3)
-            for s in (0, 1) for d in ("apple rust", "wheat stripe rust")]
+    cfgs = [
+        PdsConfig(str(root), str(out), "linknet", d, seed=s, img_size=64, epochs=1, batch_size=3)
+        for s in (0, 1)
+        for d in ("apple rust", "wheat stripe rust")
+    ]
     bad = PdsConfig(str(root), str(out), "linknet", "no such disease", img_size=64, epochs=1)
     assert run_all([*cfgs[:3], bad], gpus=0) == [bad.name]
     assert table(out)["linknet"]["draws"] == [0]  # draw 1 misses a disease
@@ -114,7 +139,10 @@ def test_run_all_uses_processes_and_table_averages(root, tmp_path, capsys):
     assert t["draws"] == [0, 1] and t["diseases"] == 2 and table(out, dev=True) == {}
     want = [json.loads((out / f"{c.name}.json").read_text())["plain"]["f1"]["spots"] for c in cfgs]
     assert t["plain"]["spots"]["mean"] == pytest.approx(100 * np.mean(want))
-    assert set(t["plain"]["spots_by_disease"]) == {"apple rust", "wheat stripe rust"} and len(CLASSES) == 3
+    assert (
+        set(t["plain"]["spots_by_disease"]) == {"apple rust", "wheat stripe rust"}
+        and len(CLASSES) == 3
+    )
 
 
 def test_linknet_still_has_one_class_by_default():

@@ -31,7 +31,9 @@ def make_tasks(records, n_tasks: int = 5, base_frac: float = 0.5, seed: int = 0)
         i += 1
     rest = plants[i:]
     groups, sizes = [[] for _ in range(n_tasks - 1)], [0] * (n_tasks - 1)
-    for p in sorted(rest, key=lambda p: (-len(by_plant[p]), p)):  # largest first, to the smallest round
+    for p in sorted(
+        rest, key=lambda p: (-len(by_plant[p]), p)
+    ):  # largest first, to the smallest round
         j = int(np.argmin(sizes))
         groups[j].append(p)
         sizes[j] += len(by_plant[p])

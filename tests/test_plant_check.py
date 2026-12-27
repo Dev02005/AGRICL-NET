@@ -6,11 +6,29 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from agricl.data.healthy import (Item, cap_items, fresh_items, fruit_plant, fruitnet_items, fruits360_items,
-                                 hash_split, mpd_items, plantwild_items)
-from agricl.edge import EdgePredictor
-from agricl.plant_check import (LABELS, OTHER, PLANTS, PlantCheck, PlantChecker, combine, plant_of_disease,
-                                read_logits, restrict_to_plant)
+from agricl.data.healthy import (
+    Item,
+    cap_items,
+    fresh_items,
+    fruit_plant,
+    fruitnet_items,
+    fruits360_items,
+    hash_split,
+    mpd_items,
+    plantwild_items,
+)
+from agricl.diagnosis.edge import EdgePredictor
+from agricl.diagnosis.plant_check import (
+    LABELS,
+    OTHER,
+    PLANTS,
+    PlantCheck,
+    PlantChecker,
+    combine,
+    plant_of_disease,
+    read_logits,
+    restrict_to_plant,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 CLASSES = json.loads((ROOT / "deploy" / "edge_bundle" / "classes.json").read_text())
@@ -71,13 +89,21 @@ def test_restrict_to_plant_keeps_raw_probabilities():
 
 
 def check(plant, healthy, conf=0.9, p=None):
-    return PlantCheck(plant, conf, [(plant or OTHER, conf)], p if p is not None else (0.9 if healthy else 0.1), healthy)
+    return PlantCheck(
+        plant,
+        conf,
+        [(plant or OTHER, conf)],
+        p if p is not None else (0.9 if healthy else 0.1),
+        healthy,
+    )
 
 
 def test_combine_statuses():
     names = ["apple scab", "tomato late blight", "potato late blight"]
     probs = np.array([0.05, 0.85, 0.10])
-    assert combine(probs, names, 0.3, 10.0, None).disease == "tomato late blight"  # no check: as before
+    assert (
+        combine(probs, names, 0.3, 10.0, None).disease == "tomato late blight"
+    )  # no check: as before
     # plant not recognised, but lesions and a confident disease: keep the disease
     d = combine(probs, names, 0.3, 10.0, check(None, False))
     assert d.status == "disease" and d.disease == "tomato late blight"
@@ -110,7 +136,9 @@ class FakeModel:
 
 def test_plant_checker_runs_model_on_whole_photo():
     m = FakeModel(logits_for("banana", False))
-    c = PlantChecker(m, LABELS, 1.0, 0.5, 0.5, img_size=64)(Image.new("RGB", (120, 80), (200, 200, 50)))
+    c = PlantChecker(m, LABELS, 1.0, 0.5, 0.5, img_size=64)(
+        Image.new("RGB", (120, 80), (200, 200, 50))
+    )
     assert m.calls == [(1, 3, 64, 64)] and c.plant == "banana" and not c.healthy
 
 
@@ -124,15 +152,21 @@ def leaf_photo():
 
 
 def lesion_model(x):
-    return np.where(np.arange(x.shape[-1])[None, :] < x.shape[-1] // 4, 5.0, -5.0)[None, None].astype(np.float32) \
-        * np.ones((1, 1, x.shape[-2], 1), np.float32)
+    return np.where(np.arange(x.shape[-1])[None, :] < x.shape[-1] // 4, 5.0, -5.0)[
+        None, None
+    ].astype(np.float32) * np.ones((1, 1, x.shape[-2], 1), np.float32)
 
 
 def predictor(plant, healthy):
     names = ["apple scab", "tomato late blight", "potato late blight"]
-    return EdgePredictor(lesion_model=lesion_model, classifier=lambda x: np.array([[0.0, 5.0, 3.0]], np.float32),
-                         classes=names, threshold=0.05, lesion_size=64,
-                         plant_checker=PlantChecker(FakeModel(logits_for(plant, healthy)), LABELS, 1.0, 0.5, 0.5))
+    return EdgePredictor(
+        lesion_model=lesion_model,
+        classifier=lambda x: np.array([[0.0, 5.0, 3.0]], np.float32),
+        classes=names,
+        threshold=0.05,
+        lesion_size=64,
+        plant_checker=PlantChecker(FakeModel(logits_for(plant, healthy)), LABELS, 1.0, 0.5, 0.5),
+    )
 
 
 def test_edge_predictor_healthy_photo():
@@ -152,21 +186,39 @@ def test_edge_predictor_unsupported_plant():
 
 
 def test_edge_predictor_without_check_is_unchanged():
-    p = EdgePredictor(lesion_model=lesion_model, classifier=lambda x: np.array([[0.0, 5.0, 3.0]], np.float32),
-                      classes=["apple scab", "tomato late blight", "potato late blight"], threshold=0.05,
-                      lesion_size=64)
+    p = EdgePredictor(
+        lesion_model=lesion_model,
+        classifier=lambda x: np.array([[0.0, 5.0, 3.0]], np.float32),
+        classes=["apple scab", "tomato late blight", "potato late blight"],
+        threshold=0.05,
+        lesion_size=64,
+    )
     d = p.diagnose(leaf_photo())
     assert d.plant is None and d.decision.disease == "tomato late blight"
 
 
 # ------------------------------------------------------------ photo lists
-@pytest.mark.parametrize("folder, plant", [
-    ("Apple Red 1", "apple"), ("Apple Golden 2", "apple"), ("Pineapple 1", OTHER), ("Kiwi 1", OTHER),
-    ("Pepper Red 1", "bell pepper"), ("fresh_capsicum", "bell pepper"), ("fresh_bitter_gourd", OTHER),
-    ("Lime_Good", "citrus"), ("Orange_Good", "citrus"), ("Grapefruit Pink 1", "citrus"), ("Grape White 2", "grape"),
-    ("Tomato Cherry Red 1", "tomato"), ("Corn Husk 1", "corn"), ("Pomegranate_Good", OTHER),
-    ("Potato Sweet 1", None), ("Pepino 1", None),
-])
+@pytest.mark.parametrize(
+    "folder, plant",
+    [
+        ("Apple Red 1", "apple"),
+        ("Apple Golden 2", "apple"),
+        ("Pineapple 1", OTHER),
+        ("Kiwi 1", OTHER),
+        ("Pepper Red 1", "bell pepper"),
+        ("fresh_capsicum", "bell pepper"),
+        ("fresh_bitter_gourd", OTHER),
+        ("Lime_Good", "citrus"),
+        ("Orange_Good", "citrus"),
+        ("Grapefruit Pink 1", "citrus"),
+        ("Grape White 2", "grape"),
+        ("Tomato Cherry Red 1", "tomato"),
+        ("Corn Husk 1", "corn"),
+        ("Pomegranate_Good", OTHER),
+        ("Potato Sweet 1", None),
+        ("Pepino 1", None),
+    ],
+)
 def test_fruit_plant(folder, plant):
     assert fruit_plant(folder) == plant
 
@@ -189,14 +241,26 @@ def test_plantwild_items_keeps_healthy_leaves_only(tmp_path):
     touch_images(tmp_path / "images" / "bell pepper leaf", 1)
     touch_images(tmp_path / "images" / "apple scab", 1)
     touch_images(tmp_path / "images" / "maple leaf", 1)
-    (tmp_path / "trainval.txt").write_text("\n".join([
-        "apple leaf/0.jpg=1=1", "apple leaf/1.jpg=1=0", "bell pepper leaf/0.jpg=5=2",
-        "apple scab/0.jpg=2=1", "maple leaf/0.jpg=9=1", "apple leaf/missing.jpg=1=1",
-    ]))
+    (tmp_path / "trainval.txt").write_text(
+        "\n".join(
+            [
+                "apple leaf/0.jpg=1=1",
+                "apple leaf/1.jpg=1=0",
+                "bell pepper leaf/0.jpg=5=2",
+                "apple scab/0.jpg=2=1",
+                "maple leaf/0.jpg=9=1",
+                "apple leaf/missing.jpg=1=1",
+            ]
+        )
+    )
     items = plantwild_items(tmp_path)
     got = sorted((it.plant, it.split, it.healthy) for it in items)
-    assert got == [("apple", "test", True), ("apple", "train", True), ("bell pepper", "val", True),
-                   ("maple", "train", True)]
+    assert got == [
+        ("apple", "test", True),
+        ("apple", "train", True),
+        ("bell pepper", "val", True),
+        ("maple", "train", True),
+    ]
 
 
 def test_fruit_sources(tmp_path):
@@ -223,9 +287,17 @@ def test_fruit_sources(tmp_path):
 
 def test_mpd_items_keeps_our_plants_healthy_and_diseased(tmp_path):
     root = tmp_path / "mpd" / "dataset"
-    for name in ("Wheat___healthy", "Wheat___brown_rust", "Cucumber___Healthy_leaf", "Rice___Healthy",
-                 "Tomato___healthy", "Corn___Common_rust", "Bottle_gourd___fresh_leaf", "Chili__healthy",
-                 "Onion___Healthy"):
+    for name in (
+        "Wheat___healthy",
+        "Wheat___brown_rust",
+        "Cucumber___Healthy_leaf",
+        "Rice___Healthy",
+        "Tomato___healthy",
+        "Corn___Common_rust",
+        "Bottle_gourd___fresh_leaf",
+        "Chili__healthy",
+        "Onion___Healthy",
+    ):
         touch_images(root / name, 2)
     items = mpd_items(tmp_path / "mpd")
     got = sorted({(it.plant, it.healthy) for it in items})
@@ -235,15 +307,21 @@ def test_mpd_items_keeps_our_plants_healthy_and_diseased(tmp_path):
 
 
 def test_cap_items_caps_healthy_and_diseased_separately():
-    items = [Item(Path(f"/w/{h}/{i}.jpg"), "wheat", h == "ok", "mpd", "train") for h in ("ok", "rust")
-             for i in range(50)]
+    items = [
+        Item(Path(f"/w/{h}/{i}.jpg"), "wheat", h == "ok", "mpd", "train")
+        for h in ("ok", "rust")
+        for i in range(50)
+    ]
     out = cap_items(items, {"mpd": {"train": 20}})
     assert sum(it.healthy for it in out) == 20 and sum(not it.healthy for it in out) == 20
 
 
 def test_cap_items_spreads_over_folders():
-    items = [Item(Path(f"/d/{folder}/{i}.jpg"), "apple", True, "fruits360", "train")
-             for folder in ("a", "b", "c") for i in range(50)]
+    items = [
+        Item(Path(f"/d/{folder}/{i}.jpg"), "apple", True, "fruits360", "train")
+        for folder in ("a", "b", "c")
+        for i in range(50)
+    ]
     items += [Item(Path(f"/p/{i}.jpg"), "apple", False, "plantseg", "train") for i in range(70)]
     out = cap_items(items, {"fruits360": {"train": 30}})
     fr = [it for it in out if it.source == "fruits360"]

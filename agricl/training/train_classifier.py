@@ -12,7 +12,6 @@ from __future__ import annotations
 import csv
 import json
 import math
-import random
 import time
 from collections import Counter
 from dataclasses import asdict, dataclass
@@ -22,12 +21,18 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader, WeightedRandomSampler
 
-from .calibration import (
-    auroc, ece, fit_temperature, macro_f1, softmax, threshold_at_tpr, topk_accuracy,
+from ..diagnosis.calibration import (
+    auroc,
+    ece,
+    fit_temperature,
+    macro_f1,
+    softmax,
+    threshold_at_tpr,
+    topk_accuracy,
 )
-from .data.cls_dataset import CropDataset, build_class_index
-from .data.plantseg import load_records, split_seen_unseen
-from .models.classifier import SWIN_T, build_classifier
+from ..data.cls_dataset import CropDataset, build_class_index
+from ..models.classifier import SWIN_T, build_classifier
+from .common import build_splits, seed_all
 
 
 @dataclass
@@ -50,25 +55,12 @@ class ClsConfig:
     unknown_tpr: float = 0.95  # keep 95% of known-disease images as known
 
 
-def build_splits(cfg: ClsConfig) -> dict:
-    seen, unseen = split_seen_unseen(load_records(cfg.data_root))
-    splits = {
-        "train": [r for r in seen if r.split == "train"],
-        "val": [r for r in seen if r.split == "val"],
-        "test_seen": [r for r in seen if r.split == "test"],
-        "unseen": unseen,
-    }
-    if cfg.limit:
-        rng = random.Random(cfg.seed)
-        splits = {k: rng.sample(v, min(len(v), cfg.limit)) for k, v in splits.items()}
-    return splits
-
-
 def _sampler(labels: np.ndarray, power: float, seed: int) -> WeightedRandomSampler:
     counts = Counter(labels.tolist())
     w = torch.tensor([counts[l] ** -power for l in labels], dtype=torch.double)
-    return WeightedRandomSampler(w, num_samples=len(labels), replacement=True,
-                                 generator=torch.Generator().manual_seed(seed))
+    return WeightedRandomSampler(
+        w, num_samples=len(labels), replacement=True, generator=torch.Generator().manual_seed(seed)
+    )
 
 
 @torch.no_grad()
@@ -84,9 +76,7 @@ def collect_logits(model, records, class_to_idx, cfg: ClsConfig, device: str):
 
 
 def train(cfg: ClsConfig, model=None):
-    random.seed(cfg.seed)
-    np.random.seed(cfg.seed)
-    torch.manual_seed(cfg.seed)
+    seed_all(cfg.seed)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     out = Path(cfg.out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -101,12 +91,24 @@ def train(cfg: ClsConfig, model=None):
     model.to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
     train_ds = CropDataset(splits["train"], classes, cfg.img_size, train=True)
-    loader = DataLoader(train_ds, batch_size=cfg.batch_size, sampler=_sampler(train_ds.labels(), cfg.balance_power, cfg.seed),
-                        num_workers=cfg.workers, pin_memory=device == "cuda", drop_last=True)
+    loader = DataLoader(
+        train_ds,
+        batch_size=cfg.batch_size,
+        sampler=_sampler(train_ds.labels(), cfg.balance_power, cfg.seed),
+        num_workers=cfg.workers,
+        pin_memory=device == "cuda",
+        drop_last=True,
+    )
     steps = cfg.epochs * len(loader)
     warm = cfg.warmup_epochs * len(loader)
     sched = torch.optim.lr_scheduler.LambdaLR(
-        opt, lambda s: (s + 1) / max(warm, 1) if s < warm else 0.5 * (1 + math.cos(math.pi * (s - warm) / max(steps - warm, 1))))
+        opt,
+        lambda s: (
+            (s + 1) / max(warm, 1)
+            if s < warm
+            else 0.5 * (1 + math.cos(math.pi * (s - warm) / max(steps - warm, 1)))
+        ),
+    )
     scaler = torch.amp.GradScaler("cuda", enabled=cfg.amp and device == "cuda")
     loss_fn = torch.nn.CrossEntropyLoss(label_smoothing=cfg.label_smoothing)
 
@@ -125,9 +127,13 @@ def train(cfg: ClsConfig, model=None):
         model.train()
         t0, total, n = time.time(), 0.0, 0
         for i, b in enumerate(loader):
-            x, y = b["image"].to(device, non_blocking=True), b["label"].to(device, non_blocking=True)
+            x, y = b["image"].to(device, non_blocking=True), b["label"].to(
+                device, non_blocking=True
+            )
             opt.zero_grad(set_to_none=True)
-            with torch.autocast(device_type=device, dtype=torch.float16, enabled=scaler.is_enabled()):
+            with torch.autocast(
+                device_type=device, dtype=torch.float16, enabled=scaler.is_enabled()
+            ):
                 loss = loss_fn(model(x).float(), y)
             scaler.scale(loss).backward()
             scaler.step(opt)
@@ -139,17 +145,32 @@ def train(cfg: ClsConfig, model=None):
                 print(f"  epoch {epoch + 1} step {i}/{len(loader)} loss {loss.item():.4f}")
 
         logits, labels = collect_logits(model, splits["val"], classes, cfg, device)
-        rec = {"epoch": epoch + 1, "train_loss": total / max(n, 1), "minutes": (time.time() - t0) / 60,
-               "val_top1": topk_accuracy(logits, labels, 1), "val_top3": topk_accuracy(logits, labels, 3),
-               "val_macro_f1": macro_f1(logits.argmax(1), labels, len(classes))}
+        rec = {
+            "epoch": epoch + 1,
+            "train_loss": total / max(n, 1),
+            "minutes": (time.time() - t0) / 60,
+            "val_top1": topk_accuracy(logits, labels, 1),
+            "val_top3": topk_accuracy(logits, labels, 3),
+            "val_macro_f1": macro_f1(logits.argmax(1), labels, len(classes)),
+        }
         history.append(rec)
         print(json.dumps(rec))
         if rec["val_top1"] > best:
             best = rec["val_top1"]
             torch.save(model.state_dict(), out / "best.pt")
             print(f"  new best val top-1 {best:.4f}")
-        torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(),
-                    "scaler": scaler.state_dict(), "epoch": epoch + 1, "best": best, "history": history}, last)
+        torch.save(
+            {
+                "model": model.state_dict(),
+                "opt": opt.state_dict(),
+                "sched": sched.state_dict(),
+                "scaler": scaler.state_dict(),
+                "epoch": epoch + 1,
+                "best": best,
+                "history": history,
+            },
+            last,
+        )
         (out / "history.json").write_text(json.dumps(history, indent=2))
     return model
 
@@ -192,7 +213,9 @@ def final_report(cfg: ClsConfig, model=None) -> dict:
             "auroc_known_vs_unseen": auroc(pt.max(1), pu.max(1)),
         },
     }
-    (out / "calibration.json").write_text(json.dumps({"temperature": t, "unknown_threshold": thr}, indent=2))
+    (out / "calibration.json").write_text(
+        json.dumps({"temperature": t, "unknown_threshold": thr}, indent=2)
+    )
     (out / "results.json").write_text(json.dumps(results, indent=2))
 
     pred = lt.argmax(1)

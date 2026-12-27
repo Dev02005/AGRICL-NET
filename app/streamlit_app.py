@@ -44,8 +44,12 @@ def drop_stale_agricl() -> None:
 
 drop_stale_agricl()
 import agricl  # noqa: E402
-from agricl.demo import DemoPredictor  # noqa: E402
-from agricl.plant_check import PLANTS, plant_of_disease, title as plant_title  # noqa: E402
+from agricl.diagnosis.demo import DemoPredictor  # noqa: E402
+from agricl.diagnosis.plant_check import (
+    PLANTS,
+    plant_of_disease,
+    title as plant_title,
+)  # noqa: E402
 
 if not hasattr(agricl, "_loaded_at"):
     agricl._loaded_at = time.time()
@@ -68,15 +72,20 @@ STATUS = {
     "unsupported_plant": ("warning", ":material/help:", "Plant not supported"),
 }
 LEVEL_COLOUR = {"Mild": "green", "Moderate": "orange", "Severe": "red", "No leaf": "gray"}
-SOURCES = {"Upload": ":material/upload: Upload", "Camera": ":material/photo_camera: Camera",
-           "Example": ":material/photo_library: Example"}
+SOURCES = {
+    "Upload": ":material/upload: Upload",
+    "Camera": ":material/photo_camera: Camera",
+    "Example": ":material/photo_library: Example",
+}
 
-st.set_page_config(page_title="AgriCL-Net", page_icon=":material/eco:", layout="wide",
-                   initial_sidebar_state="auto")
+st.set_page_config(
+    page_title="AgriCL-Net", page_icon=":material/eco:", layout="wide", initial_sidebar_state="auto"
+)
 
 # Phone-friendly spacing and type; hide the animated "running" figure (the
 # spinner below shows progress instead).
-st.markdown("""
+st.markdown(
+    """
 <style>
 [data-testid="stStatusWidget"] { visibility: hidden; }
 img { max-width: 100%; height: auto; }
@@ -97,19 +106,21 @@ img { max-width: 100%; height: auto; }
   [data-testid="stMetricValue"] { font-size: 1.5rem; }
 }
 </style>
-""", unsafe_allow_html=True)
+""",
+    unsafe_allow_html=True,
+)
 
 
 @st.cache_resource(show_spinner="Loading models (first time only)...")
 def load_predictor(bundle: str, leaf_method: str):
-    from agricl.predictor import AgriCLPredictor
+    from agricl.diagnosis.predictor import AgriCLPredictor
 
     return AgriCLPredictor(bundle, leaf_method=leaf_method)
 
 
 @st.cache_resource(show_spinner="Loading edge models (first time only)...")
 def load_edge_predictor(bundle: str):
-    from agricl.edge import EdgePredictor
+    from agricl.diagnosis.edge import EdgePredictor
 
     return EdgePredictor(bundle)
 
@@ -194,40 +205,60 @@ def alert(kind: str, text: str, icon: str) -> None:
 with st.sidebar:
     st.header("AgriCL-Net", icon=":material/eco:")
     st.caption("Plant disease diagnosis with severity estimation and continual learning.")
-    bundle = st.text_input("Model bundle folder", os.environ.get("AGRICL_BUNDLE", str(DEFAULT_BUNDLE)))
+    bundle = st.text_input(
+        "Model bundle folder", os.environ.get("AGRICL_BUNDLE", str(DEFAULT_BUNDLE))
+    )
     leaf_method = st.radio(
-        "Leaf segmentation", ["sam2", "exg"],
+        "Leaf segmentation",
+        ["sam2", "exg"],
         format_func=lambda m: {"sam2": "SAM2 (accurate)", "exg": "Colour index (fast, offline)"}[m],
     )
     explain = st.toggle("Show what the classifier looked at", value=True)
-    st.caption("Models trained on PlantSeg (CC BY-NC 4.0): for research and education, not commercial use. "
-               "Advice is general guidance; confirm with a local agricultural expert.")
+    st.caption(
+        "Models trained on PlantSeg (CC BY-NC 4.0): for research and education, not commercial use. "
+        "Advice is general guidance; confirm with a local agricultural expert."
+    )
     if version := app_version():
         st.caption(f"Version {version}")
 
 predictor, problem = get_predictor(bundle, leaf_method)
 store_unknown = save_unknown_enabled(bundle)
-checks_plant = getattr(predictor, "plant_checker", None) is not None  # bundle trained by notebook 09
+checks_plant = (
+    getattr(predictor, "plant_checker", None) is not None
+)  # bundle trained by notebook 09
 if type(predictor).__name__ == "EdgePredictor":
-    st.sidebar.info("Edge models (offline): colour-index leaf mask, no heatmap.", icon=":material/wifi_off:")
+    st.sidebar.info(
+        "Edge models (offline): colour-index leaf mask, no heatmap.", icon=":material/wifi_off:"
+    )
 
 # ------------------------------------------------------------------- input
 st.title(":material/eco: Plant disease diagnosis")
 if checks_plant:  # only promise what this bundle can actually do
-    st.write("Upload or take a photo of a leaf, fruit or vegetable. AgriCL-Net recognises the plant, checks whether "
-             "it is healthy, finds the diseased area, estimates how severe it is, names the disease and suggests "
-             "what to do.")
+    st.write(
+        "Upload or take a photo of a leaf, fruit or vegetable. AgriCL-Net recognises the plant, checks whether "
+        "it is healthy, finds the diseased area, estimates how severe it is, names the disease and suggests "
+        "what to do."
+    )
 else:
-    st.write("Upload or take a photo of a diseased leaf or fruit. AgriCL-Net finds the diseased area, estimates how "
-             "severe it is, names the disease and suggests what to do.")
-    st.caption("This version has not learned what a healthy plant looks like, so it names a disease for every photo. "
-               "Give it a plant that shows symptoms.")
+    st.write(
+        "Upload or take a photo of a diseased leaf or fruit. AgriCL-Net finds the diseased area, estimates how "
+        "severe it is, names the disease and suggests what to do."
+    )
+    st.caption(
+        "This version has not learned what a healthy plant looks like, so it names a disease for every photo. "
+        "Give it a plant that shows symptoms."
+    )
 if problem:
-    st.warning(f"**Demo mode: not a real diagnosis.** {problem} The disease names are placeholders and the "
-               "diseased area is guessed from colour. Create a model bundle with notebook 05 or 06 to use the "
-               "trained models.", icon=":material/science:")
+    st.warning(
+        f"**Demo mode: not a real diagnosis.** {problem} The disease names are placeholders and the "
+        "diseased area is guessed from colour. Create a model bundle with notebook 05 or 06 to use the "
+        "trained models.",
+        icon=":material/science:",
+    )
 
-source = st.segmented_control("Photo source", list(SOURCES), default="Upload", format_func=SOURCES.get)
+source = st.segmented_control(
+    "Photo source", list(SOURCES), default="Upload", format_func=SOURCES.get
+)
 data = None
 if source == "Upload":
     f = st.file_uploader("Plant photo", type=["jpg", "jpeg", "png", "webp"])
@@ -254,16 +285,20 @@ if not data:
 try:  # convert() reads the whole file, so damaged and fake images fail here, not later
     img = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("RGB")
 except Exception:  # not an image, damaged, or too large to open safely
-    st.error("This file could not be opened as a photo. Please upload a JPG or PNG picture of a leaf.",
-             icon=":material/broken_image:")
+    st.error(
+        "This file could not be opened as a photo. Please upload a JPG or PNG picture of a leaf.",
+        icon=":material/broken_image:",
+    )
     st.stop()
 try:
     with st.spinner("Analysing the photo..."):
         d = predictor.diagnose(img, explain=explain)
 except Exception:
     logging.exception("diagnosis failed")  # full details go to the server log only
-    st.error("Something went wrong while analysing this photo. Please try another photo.",
-             icon=":material/error:")
+    st.error(
+        "Something went wrong while analysing this photo. Please try another photo.",
+        icon=":material/error:",
+    )
     st.stop()
 
 # ----------------------------------------------------------------- results
@@ -277,19 +312,28 @@ if d.decision.status == "unknown" and not d.demo:
     if store_unknown:
         st.caption(f"Saved for the next learning round: {save_unknown(data).name}")
     else:
-        st.caption("On a private install this photo would be saved for the next learning round; "
-                   "this public demo does not store photos.")
+        st.caption(
+            "On a private install this photo would be saved for the next learning round; "
+            "this public demo does not store photos."
+        )
 
 if d.plant is not None:
     if d.plant.plant:
         st.subheader(f"Plant: {plant_title(d.plant.plant)}", icon=":material/potted_plant:")
-        st.caption(f"{d.plant.confidence * 100:.0f}% sure of the plant. "
-                   f"Chance it is healthy: {d.plant.healthy_probability * 100:.0f}%.")
+        st.caption(
+            f"{d.plant.confidence * 100:.0f}% sure of the plant. "
+            f"Chance it is healthy: {d.plant.healthy_probability * 100:.0f}%."
+        )
     elif d.decision.disease and plant_of_disease(d.decision.disease):
         # the plant check was unsure, but the disease model found a confident disease: name its plant
-        st.subheader(f"Plant: {plant_title(plant_of_disease(d.decision.disease))}", icon=":material/potted_plant:")
-        st.caption(f"Taken from the disease found; the plant check was only {d.plant.confidence * 100:.0f}% sure "
-                   f"of the plant. Chance it is healthy: {d.plant.healthy_probability * 100:.0f}%.")
+        st.subheader(
+            f"Plant: {plant_title(plant_of_disease(d.decision.disease))}",
+            icon=":material/potted_plant:",
+        )
+        st.caption(
+            f"Taken from the disease found; the plant check was only {d.plant.confidence * 100:.0f}% sure "
+            f"of the plant. Chance it is healthy: {d.plant.healthy_probability * 100:.0f}%."
+        )
     else:
         st.subheader("Plant: not recognised", icon=":material/potted_plant:")
         st.caption("Supported plants: " + ", ".join(PLANTS) + ".")
@@ -304,20 +348,43 @@ if d.decision.status == "healthy":
 
 left, right = st.columns(2)
 left.image(d.image, caption="Your photo", width="stretch")
-right.image(d.overlay, caption="Green: leaf. Red: diseased area. Yellow boxes: affected regions.", width="stretch")
+right.image(
+    d.overlay,
+    caption="Green: leaf. Red: diseased area. Yellow boxes: affected regions.",
+    width="stretch",
+)
 
 st.subheader(f"Disease: {d.decision.disease or 'not identified'}", icon=":material/biotech:")
-healthy_area = max(0.0, 100.0 - d.severity.percent)  # the rest of the leaf, so the two add up to 100%
+healthy_area = max(
+    0.0, 100.0 - d.severity.percent
+)  # the rest of the leaf, so the two add up to 100%
 c1, c2, c3 = st.columns([1, 1, 1.3])  # wider Level box so "Moderate" is not cut off
-c1.metric("Severity", f"{d.severity.percent:.1f}%", help="Diseased area as a share of the leaf area",
-          icon=":material/monitoring:", border=True)
-c2.metric("Healthy area", f"{healthy_area:.1f}%", help="Leaf area with no disease found (100% minus severity)",
-          icon=":material/eco:", border=True)
-c3.metric("Level", d.severity.level, help="Mild below 20%, Moderate 20-50%, Severe above 50%",
-          icon=":material/health_and_safety:", border=True)
-st.progress(min(d.severity.percent / 100, 1.0),
-            text=f":{LEVEL_COLOUR.get(d.severity.level, 'gray')}[{d.severity.level}] - "
-                 f"{d.severity.percent:.1f}% of the leaf is diseased, in {len(d.boxes)} affected regions")
+c1.metric(
+    "Severity",
+    f"{d.severity.percent:.1f}%",
+    help="Diseased area as a share of the leaf area",
+    icon=":material/monitoring:",
+    border=True,
+)
+c2.metric(
+    "Healthy area",
+    f"{healthy_area:.1f}%",
+    help="Leaf area with no disease found (100% minus severity)",
+    icon=":material/eco:",
+    border=True,
+)
+c3.metric(
+    "Level",
+    d.severity.level,
+    help="Mild below 20%, Moderate 20-50%, Severe above 50%",
+    icon=":material/health_and_safety:",
+    border=True,
+)
+st.progress(
+    min(d.severity.percent / 100, 1.0),
+    text=f":{LEVEL_COLOUR.get(d.severity.level, 'gray')}[{d.severity.level}] - "
+    f"{d.severity.percent:.1f}% of the leaf is diseased, in {len(d.boxes)} affected regions",
+)
 
 info, cam = st.columns(2)
 with info:
@@ -340,16 +407,22 @@ if d.advice.severity_note:
 st.caption(d.advice.disclaimer)
 
 with st.expander("Details", icon=":material/list_alt:"):
-    st.json({
-        "severity_percent": round(d.severity.percent, 2),
-        "healthy_area_percent": round(healthy_area, 2),
-        "leaf_pixels": d.severity.leaf_pixels,
-        "lesion_pixels": d.severity.lesion_pixels,
-        "classifier_crop": d.crop_box,
-        "confidence": round(d.decision.confidence, 3),
-        "photo_sharpness": round(d.quality.sharpness, 1),
-        "photo_brightness": round(d.quality.brightness, 1),
-        "plant_guesses": [(n, round(p, 3)) for n, p in d.plant.top3] if d.plant is not None else None,
-        "healthy_probability": round(d.plant.healthy_probability, 3) if d.plant is not None else None,
-        "seconds": {k: round(v, 2) for k, v in d.timings.items()},
-    })
+    st.json(
+        {
+            "severity_percent": round(d.severity.percent, 2),
+            "healthy_area_percent": round(healthy_area, 2),
+            "leaf_pixels": d.severity.leaf_pixels,
+            "lesion_pixels": d.severity.lesion_pixels,
+            "classifier_crop": d.crop_box,
+            "confidence": round(d.decision.confidence, 3),
+            "photo_sharpness": round(d.quality.sharpness, 1),
+            "photo_brightness": round(d.quality.brightness, 1),
+            "plant_guesses": (
+                [(n, round(p, 3)) for n, p in d.plant.top3] if d.plant is not None else None
+            ),
+            "healthy_probability": (
+                round(d.plant.healthy_probability, 3) if d.plant is not None else None
+            ),
+            "seconds": {k: round(v, 2) for k, v in d.timings.items()},
+        }
+    )

@@ -10,8 +10,13 @@ from __future__ import annotations
 import numpy as np
 
 
-def roi_box(mask: np.ndarray, margin: float = 0.15, min_frac: float = 0.3,
-            jitter: float = 0.0, rng: np.random.Generator | None = None) -> tuple[int, int, int, int]:
+def roi_box(
+    mask: np.ndarray,
+    margin: float = 0.15,
+    min_frac: float = 0.3,
+    jitter: float = 0.0,
+    rng: np.random.Generator | None = None,
+) -> tuple[int, int, int, int]:
     """Square (x0, y0, x1, y1) box around the mask's foreground, clipped to the image.
 
     margin: extra space on each side, as a fraction of the lesion box size.

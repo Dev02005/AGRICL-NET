@@ -57,11 +57,13 @@ def erode(mask: np.ndarray, r: int) -> np.ndarray:
     h, w = m.shape
     for dy in range(2 * r + 1):
         for dx in range(2 * r + 1):
-            out &= p[dy:dy + h, dx:dx + w]
+            out &= p[dy : dy + h, dx : dx + w]
     return out.astype(np.uint8)
 
 
-def sample_points(mask: np.ndarray, n: int, rng: np.random.Generator, margin: int = 4) -> np.ndarray:
+def sample_points(
+    mask: np.ndarray, n: int, rng: np.random.Generator, margin: int = 4
+) -> np.ndarray:
     """Up to n (x, y) points well inside the mask (falls back to any mask pixel)."""
     inner = erode(mask, margin)
     ys, xs = np.nonzero(inner if inner.any() else mask)
@@ -95,7 +97,7 @@ def dilate(mask: np.ndarray, r: int) -> np.ndarray:
     h, w = m.shape
     for dy in range(2 * r + 1):
         for dx in range(2 * r + 1):
-            out |= p[dy:dy + h, dx:dx + w]
+            out |= p[dy : dy + h, dx : dx + w]
     return out.astype(np.uint8)
 
 
@@ -129,7 +131,9 @@ def label_components(mask: np.ndarray) -> tuple[np.ndarray, int]:
     return labels, n
 
 
-def anchored_vegetation_mask(rgb: np.ndarray, lesion: np.ndarray | None, reach: int = 5) -> np.ndarray:
+def anchored_vegetation_mask(
+    rgb: np.ndarray, lesion: np.ndarray | None, reach: int = 5
+) -> np.ndarray:
     """Colour-index leaf restricted to the green regions that touch the lesions.
 
     The lesions sit on the leaf being assessed, so green regions elsewhere in
@@ -147,8 +151,14 @@ def anchored_vegetation_mask(rgb: np.ndarray, lesion: np.ndarray | None, reach: 
     return (np.isin(labels, keep) | les).astype(np.uint8)
 
 
-def choose_leaf_mask(masks: np.ndarray, scores: np.ndarray, lesion: np.ndarray,
-                     min_cover: float = 0.5, min_growth: float = 1.15, max_area: float = 0.9) -> np.ndarray | None:
+def choose_leaf_mask(
+    masks: np.ndarray,
+    scores: np.ndarray,
+    lesion: np.ndarray,
+    min_cover: float = 0.5,
+    min_growth: float = 1.15,
+    max_area: float = 0.9,
+) -> np.ndarray | None:
     """Leaf among SAM's candidates, anchored on the lesions.
 
     Valid candidates contain at least min_cover of the lesion pixels, are
@@ -182,10 +192,18 @@ class SAM2LeafSegmenter:
     prompt="vegetation": points from the green-index mask plus the lesions,
     candidate closest to the green-index mask (the original method, v1)."""
 
-    def __init__(self, repo_dir: str, size: str = "l", checkpoint: str | None = None,
-                 device: str = "cuda", n_veg_points: int = 5, n_lesion_points: int = 2, seed: int = 0,
-                 prompt: str = "lesion") -> None:
-        from .models.sam2unet import CONFIGS, _import_repo
+    def __init__(
+        self,
+        repo_dir: str,
+        size: str = "l",
+        checkpoint: str | None = None,
+        device: str = "cuda",
+        n_veg_points: int = 5,
+        n_lesion_points: int = 2,
+        seed: int = 0,
+        prompt: str = "lesion",
+    ) -> None:
+        from ..models.sam2unet import CONFIGS, _import_repo
 
         build_sam2 = _import_repo(repo_dir)[0]
         from sam2.sam2_image_predictor import SAM2ImagePredictor  # bundled with SAM2-UNet
@@ -203,7 +221,9 @@ class SAM2LeafSegmenter:
             self.predictor.set_image(rgb)
             self._image = rgb
 
-    def segment(self, rgb: np.ndarray, lesion: np.ndarray | None = None, prompt: str | None = None) -> np.ndarray:
+    def segment(
+        self, rgb: np.ndarray, lesion: np.ndarray | None = None, prompt: str | None = None
+    ) -> np.ndarray:
         """rgb: HxWx3 uint8. lesion: HxW mask or None. Returns HxW uint8 leaf mask."""
         if (prompt or self.prompt) == "lesion" and lesion is not None and (lesion > 0).any():
             return self._segment_from_lesions(rgb, lesion)
@@ -223,12 +243,15 @@ class SAM2LeafSegmenter:
             leaf |= (lesion > 0).astype(np.uint8)
         return leaf
 
-    def _segment_from_lesions(self, rgb: np.ndarray, lesion: np.ndarray, n_points: int = 3) -> np.ndarray:
+    def _segment_from_lesions(
+        self, rgb: np.ndarray, lesion: np.ndarray, n_points: int = 3
+    ) -> np.ndarray:
         self._set_image(rgb)
         cands, scores = [], []
         for p in sample_points(lesion, n_points, np.random.default_rng(0), margin=1):
-            m, s, _ = self.predictor.predict(point_coords=p[None], point_labels=np.ones(1, np.int32),
-                                             multimask_output=True)
+            m, s, _ = self.predictor.predict(
+                point_coords=p[None], point_labels=np.ones(1, np.int32), multimask_output=True
+            )
             cands.extend(m)
             scores.extend(s)
         leaf = choose_leaf_mask(np.asarray(cands), np.asarray(scores), lesion) if cands else None

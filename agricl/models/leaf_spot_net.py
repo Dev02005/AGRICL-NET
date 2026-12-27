@@ -12,8 +12,11 @@ import torch.nn.functional as F
 
 
 def _conv(cin: int, cout: int, stride: int = 1) -> nn.Sequential:
-    return nn.Sequential(nn.Conv2d(cin, cout, 3, stride=stride, padding=1, bias=False), nn.BatchNorm2d(cout),
-                         nn.GELU())
+    return nn.Sequential(
+        nn.Conv2d(cin, cout, 3, stride=stride, padding=1, bias=False),
+        nn.BatchNorm2d(cout),
+        nn.GELU(),
+    )
 
 
 def _up(x: torch.Tensor, like: torch.Tensor) -> torch.Tensor:
@@ -21,7 +24,8 @@ def _up(x: torch.Tensor, like: torch.Tensor) -> torch.Tensor:
 
 
 class LeafSpotNet(nn.Module):
-    """base: a LesionSAM2UNet (its one-class heads are not used). Returns (full-size logits, two coarse ones)."""
+    """base: a LesionSAM2UNet (its one-class heads are not used). Returns (full-size logits, two
+    coarse ones)."""
 
     def __init__(self, base: nn.Module, classes: int = 3) -> None:
         super().__init__()

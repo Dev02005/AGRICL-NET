@@ -1,10 +1,17 @@
 import numpy as np
 import pytest
 
-from agricl.calibration import (
-    auroc, ece, fit_temperature, macro_f1, nll, softmax, threshold_at_tpr, topk_accuracy,
+from agricl.diagnosis.calibration import (
+    auroc,
+    ece,
+    fit_temperature,
+    macro_f1,
+    nll,
+    softmax,
+    threshold_at_tpr,
+    topk_accuracy,
 )
-from agricl.roi import roi_box
+from agricl.diagnosis.roi import roi_box
 
 
 # ---------------------------------------------------------------- roi_box
@@ -47,7 +54,7 @@ def test_fit_temperature_recovers_overconfidence():
     rng = np.random.default_rng(0)
     n, k = 4000, 5
     true_logits = rng.normal(size=(n, k)) * 2
-    labels = np.array([rng.choice(k, p=softmax(true_logits[i:i + 1])[0]) for i in range(n)])
+    labels = np.array([rng.choice(k, p=softmax(true_logits[i : i + 1])[0]) for i in range(n)])
     t = fit_temperature(true_logits * 3, labels)  # model 3x too confident
     assert 2.4 < t < 3.6
     assert nll(true_logits * 3, labels, t) < nll(true_logits * 3, labels, 1.0)

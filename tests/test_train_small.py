@@ -6,10 +6,21 @@ import torch
 from PIL import Image
 
 from agricl.data.lesion_dataset import MEAN, STD
-from agricl.edge import OnnxModel, to_input
-from agricl.metrics import dice
-from agricl.train_small import (SHARES, LesionPhotos, SmallConfig, Students, disease_loss, export, lesion_loss, lesion_photos, marks, soft_path,
-                                train)
+from agricl.diagnosis.edge import OnnxModel, to_input
+from agricl.evaluation.metrics import dice
+from agricl.training.train_small import (
+    SHARES,
+    LesionPhotos,
+    SmallConfig,
+    Students,
+    disease_loss,
+    export,
+    lesion_loss,
+    lesion_photos,
+    marks,
+    soft_path,
+    train,
+)
 from test_train_diseases import Colours, data, photo  # noqa: F401  (data is a fixture)
 
 
@@ -21,7 +32,9 @@ class Dark(torch.nn.Module):
         self.blind = blind
 
     def forward(self, x):
-        rgb = x * torch.tensor(STD, device=x.device).view(1, 3, 1, 1) + torch.tensor(MEAN, device=x.device).view(1, 3, 1, 1)
+        rgb = x * torch.tensor(STD, device=x.device).view(1, 3, 1, 1) + torch.tensor(
+            MEAN, device=x.device
+        ).view(1, 3, 1, 1)
         z = torch.where(rgb.amax(1, keepdim=True) < 62 / 255, 6.0, -6.0)
         return z * 0 - 6 if self.blind else z
 
@@ -31,16 +44,37 @@ def world(data):  # noqa: F811
     root, _, samples = data
     rng, paths = np.random.default_rng(5), []
     for i in range(4):
-        photo((40, 200, 40), rng)[0].crop((0, 0, 3, 3)).resize((60, 48)).save(root / f"healthy{i}.png")
+        photo((40, 200, 40), rng)[0].crop((0, 0, 3, 3)).resize((60, 48)).save(
+            root / f"healthy{i}.png"
+        )
         paths.append(str(root / f"healthy{i}.png"))
     (root / "healthy.json").write_text(json.dumps({"train": paths, "val": [], "test": []}))
     return root, samples
 
 
 def config(root, job, **kw):
-    base = dict(sizes=[16, 32], full=32, batch_size=8, epochs=6, draws=64, lr=0.05, ema=0.9, weight_decay=0.0, workers=0, part_epochs=0,
-                check_every=3, teacher={"img_size": 48})
-    return SmallConfig(str(root / "samples.json"), str(root / "healthy.json"), str(root / "small_out"), str(root / "soft"), job=job, **base | kw)
+    base = dict(
+        sizes=[16, 32],
+        full=32,
+        batch_size=8,
+        epochs=6,
+        draws=64,
+        lr=0.05,
+        ema=0.9,
+        weight_decay=0.0,
+        workers=0,
+        part_epochs=0,
+        check_every=3,
+        teacher={"img_size": 48},
+    )
+    return SmallConfig(
+        str(root / "samples.json"),
+        str(root / "healthy.json"),
+        str(root / "small_out"),
+        str(root / "soft"),
+        job=job,
+        **base | kw,
+    )
 
 
 def test_marks_and_drawing_shares(world):
@@ -59,7 +93,9 @@ def test_wild_photos_without_teacher_marks_are_left_out(world):
     root, _ = world
     marks(config(root, "marks"), Dark(blind=True))
     kept, _ = lesion_photos(config(root, "lesion"))
-    assert {s["source"] for s in kept} == {"plantseg", "healthy"} and sum(s["source"] == "plantseg" for s in kept) == 48
+    assert {s["source"] for s in kept} == {"plantseg", "healthy"} and sum(
+        s["source"] == "plantseg" for s in kept
+    ) == 48
 
 
 def test_missing_marks_stop_the_training(world):
@@ -74,7 +110,11 @@ def test_photo_and_both_masks_are_cut_and_turned_together(world):
     cfg = config(root, "lesion", full=64, zoom_p=1.0)
     marks(config(root, "marks"), Dark())
     kept, _ = lesion_photos(cfg)
-    for s in kept:  # photo and marks are drawn from the mask itself: JPEG would blur the edges of such small photos
+    for (
+        s
+    ) in (
+        kept
+    ):  # photo and marks are drawn from the mask itself: JPEG would blur the edges of such small photos
         if s["source"] == "plantseg":
             m = Image.open(s["mask"])
             s["image"] = str(root / (s["name"] + ".png"))
@@ -86,7 +126,11 @@ def test_photo_and_both_masks_are_cut_and_turned_together(world):
     found, soft = [], []
     for i, s in enumerate(kept):
         x, y, t, known = ds[i]
-        assert x.shape == (3, 64, 64) and y.shape == t.shape == (1, 64, 64) and known == (s["source"] != "plantwild")
+        assert (
+            x.shape == (3, 64, 64)
+            and y.shape == t.shape == (1, 64, 64)
+            and known == (s["source"] != "plantwild")
+        )
         seen = x[:1] * STD[0] + MEAN[0] > 0.5
         if s["source"] == "plantseg":
             found.append(dice(seen.numpy(), y.numpy()))
@@ -105,13 +149,21 @@ def test_losses_reward_the_right_answer():
     true[:2, :, 4:9, 4:9] = 1  # the third photo is healthy
     good, known = true * 12 - 6, torch.tensor([1.0, 0.0, 1.0])
     small = torch.nn.functional.interpolate(good, size=(8, 8))
-    assert lesion_loss([good], true, true, known) < lesion_loss([small], true, true, known) < lesion_loss([-good], true, true, known)
+    assert (
+        lesion_loss([good], true, true, known)
+        < lesion_loss([small], true, true, known)
+        < lesion_loss([-good], true, true, known)
+    )
     assert torch.isfinite(lesion_loss([good], true, true, known * 0))
 
 
 def students(job, seed=3):
     torch.manual_seed(seed)
-    return Students([16, 32], lambda: Colours(2), "bicubic") if job == "disease" else Students([16, 32], lambda: torch.nn.Conv2d(3, 1, 1), "bilinear")
+    return (
+        Students([16, 32], lambda: Colours(2), "bicubic")
+        if job == "disease"
+        else Students([16, 32], lambda: torch.nn.Conv2d(3, 1, 1), "bilinear")
+    )
 
 
 class Teacher(Colours):
@@ -133,17 +185,27 @@ def test_training_works_and_parts_equal_one_run(world, job):
     one = config(root, job, lr=0.05 if job == "disease" else 0.2)
     assert train(one, students(job), teacher)
     h = json.loads((root / "small_out" / f"{job}.json").read_text())["history"]
-    assert len(h) == 6 and h[-1]["loss"] < h[0]["loss"] and set(h[-1]["val"]) == {"16", "32"} and "val" not in h[0]
+    assert (
+        len(h) == 6
+        and h[-1]["loss"] < h[0]["loss"]
+        and set(h[-1]["val"]) == {"16", "32"}
+        and "val" not in h[0]
+    )
     assert min(h[-1]["val"].values()) > (0.8 if job == "disease" else 0.4)
     assert not (root / "small_out" / f"{job}_last.pt").exists()
 
     two = config(root, job, lr=one.lr, part_epochs=3)
     two.out_dir = str(root / "parts")
     (root / "parts").mkdir()
-    (root / "parts" / "marks_0.json").write_bytes((root / "small_out" / "marks_0.json").read_bytes())
+    (root / "parts" / "marks_0.json").write_bytes(
+        (root / "small_out" / "marks_0.json").read_bytes()
+    )
     assert not train(two, students(job), teacher) and train(two, students(job, seed=9), teacher)
     for size in (16, 32):
-        a, b = (torch.load(root / d / f"{job}_{size}.pt", weights_only=True) for d in ("small_out", "parts"))
+        a, b = (
+            torch.load(root / d / f"{job}_{size}.pt", weights_only=True)
+            for d in ("small_out", "parts")
+        )
         assert all(torch.equal(a[k], b[k]) for k in a)
 
 
@@ -157,10 +219,19 @@ def test_exported_files_answer_like_the_networks(world):
     out = root / "small_out"
     out.mkdir()
     (out / "classes.json").write_text(json.dumps(["apple scab", "rice blast"]))
-    nets = {"disease": build_classifier(2, MOBILENET_V3, pretrained=False), "lesion": LinkNet18(pretrained=False)}
+    nets = {
+        "disease": build_classifier(2, MOBILENET_V3, pretrained=False),
+        "lesion": LinkNet18(pretrained=False),
+    }
     for k, n in nets.items():
         torch.save(n.state_dict(), out / f"{k}_64.pt")
-    found = export(out, {"disease": [64], "lesion": [64]}, str(root / "samples.json"), root / "onnx", calibration=4)
+    found = export(
+        out,
+        {"disease": [64], "lesion": [64]},
+        str(root / "samples.json"),
+        root / "onnx",
+        calibration=4,
+    )
     assert set(found["lesion"]) == {"64_fp32", "64_int8"} and set(found["disease"]) == {"64_fp32"}
     x = to_input(Image.open(samples[0]["image"]), 64)
     for k, n in nets.items():

@@ -42,11 +42,13 @@ def min_box_area(h: int, w: int) -> int:
 
 
 class AgriCLPredictor:
-    def __init__(self, bundle_dir: str | Path, device: str | None = None, leaf_method: str | None = None) -> None:
+    def __init__(
+        self, bundle_dir: str | Path, device: str | None = None, leaf_method: str | None = None
+    ) -> None:
         import torch
 
-        from .cl.model import IncrementalNet
-        from .models.classifier import build_classifier
+        from ..cl.model import IncrementalNet
+        from ..models.classifier import build_classifier
         from .pipeline import load_lesion_model
 
         self.dir = Path(bundle_dir)
@@ -62,7 +64,9 @@ class AgriCLPredictor:
         sam_ckpt = str(self.dir / les["sam2_checkpoint"])
 
         self.lesion_size = int(les["img_size"])
-        self.lesion_model = load_lesion_model(repo, les["size"], sam_ckpt, str(self.dir / les["weights"]), self.device)
+        self.lesion_model = load_lesion_model(
+            repo, les["size"], sam_ckpt, str(self.dir / les["weights"]), self.device
+        )
 
         self.leaf_method = leaf_method or cfg["leaf"]["method"]
         self.leaf_segmenter = None
@@ -73,11 +77,15 @@ class AgriCLPredictor:
 
         self.classes = json.loads((self.dir / cls["classes"]).read_text())
         cal = json.loads((self.dir / cls["calibration"]).read_text())
-        self.temperature, self.threshold = float(cal["temperature"]), float(cal["unknown_threshold"])
+        self.temperature, self.threshold = float(cal["temperature"]), float(
+            cal["unknown_threshold"]
+        )
         if cls["kind"] == "incremental":
             self.classifier = IncrementalNet(len(self.classes), cls["model_name"], pretrained=False)
         else:
-            self.classifier = build_classifier(len(self.classes), cls["model_name"], pretrained=False)
+            self.classifier = build_classifier(
+                len(self.classes), cls["model_name"], pretrained=False
+            )
         state = torch.load(self.dir / cls["weights"], map_location="cpu", weights_only=True)
         self.classifier.load_state_dict(state)
         self.classifier.to(self.device).eval()
@@ -86,9 +94,9 @@ class AgriCLPredictor:
     def diagnose(self, img: Image.Image, explain: bool = True) -> Diagnosis:
         import torch
 
-        from .data.cls_dataset import eval_transform
+        from ..data.cls_dataset import eval_transform
         from .explain import gradcam
-        from .train_lesion import predict_mask
+        from ..training.train_lesion import predict_mask
 
         t = {}
         s = time.perf_counter()
@@ -102,7 +110,11 @@ class AgriCLPredictor:
         t["lesion"] = time.perf_counter() - s
 
         s = time.perf_counter()
-        leaf = self.leaf_segmenter.segment(rgb, lesion) if self.leaf_segmenter else vegetation_mask(rgb, lesion)
+        leaf = (
+            self.leaf_segmenter.segment(rgb, lesion)
+            if self.leaf_segmenter
+            else vegetation_mask(rgb, lesion)
+        )
         sev = compute_severity(leaf, lesion)
         boxes = lesion_boxes(lesion, min_box_area(*lesion.shape))
         t["leaf_and_severity"] = time.perf_counter() - s
@@ -126,7 +138,16 @@ class AgriCLPredictor:
             t["explain"] = time.perf_counter() - s
 
         return Diagnosis(
-            image=rgb, quality=quality, lesion=lesion, leaf=leaf, severity=sev, boxes=boxes,
-            decision=decision, advice=advice_for(decision.disease, sev.level), crop_box=crop_box,
-            overlay=overlay_masks(rgb, leaf, lesion, boxes), cam_overlay=cam_overlay, timings=t,
+            image=rgb,
+            quality=quality,
+            lesion=lesion,
+            leaf=leaf,
+            severity=sev,
+            boxes=boxes,
+            decision=decision,
+            advice=advice_for(decision.disease, sev.level),
+            crop_box=crop_box,
+            overlay=overlay_masks(rgb, leaf, lesion, boxes),
+            cam_overlay=cam_overlay,
+            timings=t,
         )

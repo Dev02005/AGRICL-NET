@@ -26,8 +26,28 @@ RULES = [
     ("vector", ("virus", "mosaic", "bunchy top", "leafroll", "leaf curl virus", "pox")),
     ("bacterial", ("bacterial", "canker", "black chaff")),
     ("wilt", ("wilt",)),
-    ("fungal", ("rust", "mildew", "blight", "spot", "rot", "scab", "anthracnose", "mold", "smut",
-                "scorch", "blotch", "blast", "streak", "curl", "pocket", "mummy", "tar spot")),
+    (
+        "fungal",
+        (
+            "rust",
+            "mildew",
+            "blight",
+            "spot",
+            "rot",
+            "scab",
+            "anthracnose",
+            "mold",
+            "smut",
+            "scorch",
+            "blotch",
+            "blast",
+            "streak",
+            "curl",
+            "pocket",
+            "mummy",
+            "tar spot",
+        ),
+    ),
 ]
 
 TYPE_NAMES = {
@@ -52,7 +72,8 @@ TYPE_ADVICE = {
     ],
     "vector": [
         "There is no cure once a plant is infected: remove infected plants to protect the rest.",
-        "Control the insects that spread it (aphids, whiteflies, psyllids), e.g. with sticky traps and nets.",
+        "Control the insects that spread it (aphids, whiteflies, psyllids), e.g. with sticky "
+        "traps and nets.",
         "Use certified disease-free seed or planting material next season.",
     ],
     "wilt": [
@@ -72,15 +93,21 @@ TYPE_ADVICE = {
 }
 
 SEVERITY_ADVICE = {
-    "Mild": "Early stage: act now with the steps above and check the plant again within a few days.",
-    "Moderate": "Spreading: apply the steps above today and ask your local agricultural extension officer "
-                "which treatments are registered for this crop.",
-    "Severe": "Severe: remove heavily infected plants to protect the rest of the field and contact an "
-              "agricultural expert as soon as possible.",
+    "Mild": "Early stage: act now with the steps above and check the plant again within a few "
+    "days.",
+    "Moderate": "Spreading: apply the steps above today and ask your local agricultural extension "
+    "officer "
+    "which treatments are registered for this crop.",
+    "Severe": "Severe: remove heavily infected plants to protect the rest of the field and "
+    "contact an "
+    "agricultural expert as soon as possible.",
 }
 
-DISCLAIMER = ("This is decision support, not a diagnosis by an expert. Use only treatments registered for your "
-              "crop and region, following your local agricultural extension officer's advice.")
+DISCLAIMER = (
+    "This is decision support, not a diagnosis by an expert. Use only treatments registered for "
+    "your "
+    "crop and region, following your local agricultural extension officer's advice."
+)
 
 
 @dataclass(frozen=True)
@@ -107,15 +134,22 @@ def advice_for(disease: str | None, severity_level: str) -> Advice:
     kind = disease_type(disease) if disease else "general"
     steps = list(TYPE_ADVICE[kind])
     if disease is None:
-        steps.insert(0, "The disease could not be identified with confidence: show this plant to an expert.")
+        steps.insert(
+            0, "The disease could not be identified with confidence: show this plant to an expert."
+        )
     note = SEVERITY_ADVICE.get(severity_level, "")
     return Advice(kind, TYPE_NAMES[kind], tuple(steps), note)
 
 
 def healthy_advice() -> Advice:
     """For a plant the health check found healthy."""
-    return Advice("healthy", "no disease found", (
-        "Keep checking the plant every week, especially the undersides of leaves.",
-        "Water at the base of the plant and keep good air flow between plants.",
-        "If spots, yellowing or wilting appear, take a new photo of the affected part.",
-    ), "")
+    return Advice(
+        "healthy",
+        "no disease found",
+        (
+            "Keep checking the plant every week, especially the undersides of leaves.",
+            "Water at the base of the plant and keep good air flow between plants.",
+            "If spots, yellowing or wilting appear, take a new photo of the affected part.",
+        ),
+        "",
+    )

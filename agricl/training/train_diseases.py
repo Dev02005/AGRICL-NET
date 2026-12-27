@@ -46,17 +46,18 @@ from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler
 from torchvision import transforms as T
 from torchvision.transforms import InterpolationMode
 
-from .calibration import macro_f1, softmax, topk_accuracy
-from .data.combined import Photo, find_duplicates, fingerprint, is_held_out, load_rows
-from .data.lesion_dataset import MEAN, STD
-from .data.plantseg import UNSEEN_DISEASES, open_photo
-from .metrics import dice
-from .models.classifier import SWIN_T, build_classifier
-from .plant_check import plant_of_disease
-from .roi import roi_box
-from .severity import lesion_boxes
+from ..diagnosis.calibration import macro_f1, softmax, topk_accuracy
+from ..data.combined import Photo, find_duplicates, fingerprint, is_held_out, load_rows
+from ..data.lesion_dataset import MEAN, STD
+from ..data.plantseg import UNSEEN_DISEASES, open_photo
+from ..evaluation.metrics import dice
+from ..models.classifier import SWIN_T, build_classifier
+from ..diagnosis.plant_check import plant_of_disease
+from ..diagnosis.roi import roi_box
+from ..diagnosis.severity import lesion_boxes
 from .train_lesion import predict_mask
-from .train_lesion_v2 import WeightAverage, dice_report, ram_gb, seed_all
+from .common import seed_all
+from .train_lesion_v2 import WeightAverage, dice_report, ram_gb
 
 PAPER = {"top1": 85.6, "top5": 96.2, "dice": 94.7}
 SWIN_B = "swin_base_patch4_window12_384.ms_in22k_ft_in1k"
@@ -94,11 +95,25 @@ class DiseaseConfig:
 
     @property
     def name(self) -> str:
-        return self.job + (f"_{self.shard}" if self.job == "boxes" else "") + ("_dev" if self.dev else "")
+        return (
+            self.job
+            + (f"_{self.shard}" if self.job == "boxes" else "")
+            + ("_dev" if self.dev else "")
+        )
 
 
-CONTROL = dict(net=SWIN_T, img_size=224, batch_size=32, accumulate=1, epochs=30, layer_decay=1.0, drop_path=0.1,
-               crop_share=0.0, mix_share=0.0, ema=0.0)
+CONTROL = dict(
+    net=SWIN_T,
+    img_size=224,
+    batch_size=32,
+    accumulate=1,
+    epochs=30,
+    layer_decay=1.0,
+    drop_path=0.1,
+    crop_share=0.0,
+    mix_share=0.0,
+    ema=0.0,
+)
 MAIN = dict(epochs=14, draws=9000)
 
 
@@ -110,7 +125,8 @@ def same_name(name: str) -> str:
 
 
 def plantwild_classes(folders: list[str], diseases: list[str]) -> dict[str, str]:
-    """PlantWild folder -> PlantSeg disease, for equal names only. Held-out diseases are never matched."""
+    """PlantWild folder -> PlantSeg disease, for equal names only. Held-out diseases are never
+    matched."""
     known = {same_name(d): d for d in diseases if d.lower() not in UNSEEN_DISEASES}
     out = {}
     for f in folders:
@@ -120,12 +136,21 @@ def plantwild_classes(folders: list[str], diseases: list[str]) -> dict[str, str]
     return out
 
 
-def prepare(root: str | Path, out: str | Path, plantwild: str | Path | None = None, cache: str | Path = "",
-            max_side: int = 1024, workers: int = 8) -> dict:
-    """List every photo once in samples.json. Training photos get smaller copies in `cache`; the others stay as they are.
+def prepare(
+    root: str | Path,
+    out: str | Path,
+    plantwild: str | Path | None = None,
+    cache: str | Path = "",
+    max_side: int = 1024,
+    workers: int = 8,
+) -> dict:
+    """List every photo once in samples.json.
+
+    Training photos get smaller copies in `cache`; the others stay as they are.
 
     The combined dataset keeps the held-out diseases apart ("unseen"). Here they get their PlantSeg split back (it is
-    in source_file), and training photos with a copy in another part are dropped, as notebook 11 did for the rest."""
+    in source_file), and training photos with a copy in another part are dropped, as notebook 11 did for the rest.
+    """
     root, cache = Path(root), Path(cache or Path(out).parent / "small")
     samples, photos = [], []
     for r in load_rows(root):
@@ -134,9 +159,18 @@ def prepare(root: str | Path, out: str | Path, plantwild: str | Path | None = No
         held = r["split"] == "unseen"
         split = r["source_file"].split("/")[0] if held else r["split"]
         assert split in ("train", "val", "test"), r["source_file"]
-        samples.append({"name": Path(r["image"]).name, "image": str(root / r["image"]), "mask": str(root / r["mask"]),
-                        "disease": r["disease"], "split": split, "held": held, "source": "plantseg",
-                        "copied": r["copy_removed"] == "1"})
+        samples.append(
+            {
+                "name": Path(r["image"]).name,
+                "image": str(root / r["image"]),
+                "mask": str(root / r["mask"]),
+                "disease": r["disease"],
+                "split": split,
+                "held": held,
+                "source": "plantseg",
+                "copied": r["copy_removed"] == "1",
+            }
+        )
         photos.append(Photo(root / r["image"], r["plant"], r["disease"], False, split, "plantseg"))
     found = {}
     if plantwild:
@@ -146,9 +180,23 @@ def prepare(root: str | Path, out: str | Path, plantwild: str | Path | None = No
         for folder, disease in found.items():
             for p in sorted((base / folder).iterdir()):
                 if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp", ".bmp"):
-                    samples.append({"name": f"pw_{len(samples):05d}.jpg", "image": str(p), "mask": "", "disease": disease,
-                                    "split": "train", "held": False, "source": "plantwild", "copied": False})
-                    photos.append(Photo(p, plant_of_disease(disease) or "", disease, False, "train", "plantwild"))
+                    samples.append(
+                        {
+                            "name": f"pw_{len(samples):05d}.jpg",
+                            "image": str(p),
+                            "mask": "",
+                            "disease": disease,
+                            "split": "train",
+                            "held": False,
+                            "source": "plantwild",
+                            "copied": False,
+                        }
+                    )
+                    photos.append(
+                        Photo(
+                            p, plant_of_disease(disease) or "", disease, False, "train", "plantwild"
+                        )
+                    )
 
     def look(p: Photo):
         try:
@@ -159,7 +207,10 @@ def prepare(root: str | Path, out: str | Path, plantwild: str | Path | None = No
     def small(s: dict) -> dict:
         if s["split"] != "train":
             return s
-        dst = {k: cache / k / (Path(s["name"]).stem + e) for k, e in (("image", ".jpg"), ("mask", ".png"))}
+        dst = {
+            k: cache / k / (Path(s["name"]).stem + e)
+            for k, e in (("image", ".jpg"), ("mask", ".png"))
+        }
         if not dst["image"].exists():
             img = open_photo(s["image"])
             img.thumbnail((max_side, max_side), Image.BICUBIC)
@@ -174,18 +225,34 @@ def prepare(root: str | Path, out: str | Path, plantwild: str | Path | None = No
         prints = list(ex.map(look, photos))
         ok = [i for i, x in enumerate(prints) if x is not None]
         gone = find_duplicates([photos[i] for i in ok], np.stack([prints[i] for i in ok]))
-        why = Counter(f"{photos[ok[i]].source} {photos[ok[i]].split} photo, copy in {photos[ok[j]].split}" for i, j in gone.items())
+        why = Counter(
+            f"{photos[ok[i]].source} {photos[ok[i]].split} photo, copy in {photos[ok[j]].split}"
+            for i, j in gone.items()
+        )
         # only training photos are ever dropped: the validation and test parts stay complete
         keep = [i for k, i in enumerate(ok) if k not in gone or samples[i]["split"] != "train"]
         samples = list(ex.map(small, [samples[i] for i in keep]))
     Path(out).write_text(json.dumps(samples))
-    return {"photos": len(samples), "unreadable": len(photos) - len(ok), "copies": dict(sorted(why.items())),
-            "parts": dict(sorted(Counter(f"{s['source']} {s['split']}" + (" (held-out disease)" if s["held"] else "") for s in samples).items())),
-            "plantwild_diseases": len(set(found.values())), "matched": found}
+    return {
+        "photos": len(samples),
+        "unreadable": len(photos) - len(ok),
+        "copies": dict(sorted(why.items())),
+        "parts": dict(
+            sorted(
+                Counter(
+                    f"{s['source']} {s['split']}" + (" (held-out disease)" if s["held"] else "")
+                    for s in samples
+                ).items()
+            )
+        ),
+        "plantwild_diseases": len(set(found.values())),
+        "matched": found,
+    }
 
 
 def task(samples: list[dict], job: str) -> tuple[list[dict], list[dict], list[dict], list[str]]:
-    """(training, validation, test, disease names) of a job. fair and control: 115 diseases and PlantSeg photos only."""
+    """(training, validation, test, disease names) of a job. fair and control: 115 diseases and
+    PlantSeg photos only."""
     paper = job in ("fair", "control")
     s = [x for x in samples if x["source"] == "plantseg" or not paper]
     s = [x for x in s if paper or not x["held"]]
@@ -198,15 +265,23 @@ def read_mask(s: dict) -> np.ndarray:
 
 
 class TrainPhotos(Dataset):
-    """Half of the photos as a crop around the lesions, the others nearly whole; flips, colours, a patch erased."""
+    """Half of the photos as a crop around the lesions, the others nearly whole; flips, colours,
+    a patch erased."""
 
     def __init__(self, samples: list[dict], names: list[str], size: int, crop_share: float) -> None:
         self.samples, self.crop_share = samples, crop_share
         self.y = [names.index(s["disease"]) for s in samples]
-        self.tf = T.Compose([
-            T.Resize((size, size), interpolation=InterpolationMode.BICUBIC), T.RandomHorizontalFlip(), T.RandomVerticalFlip(),
-            T.ColorJitter(brightness=0.3, contrast=0.3, saturation=0.2, hue=0.05), T.ToTensor(), T.Normalize(MEAN, STD),
-            T.RandomErasing(p=0.25, scale=(0.02, 0.15))])
+        self.tf = T.Compose(
+            [
+                T.Resize((size, size), interpolation=InterpolationMode.BICUBIC),
+                T.RandomHorizontalFlip(),
+                T.RandomVerticalFlip(),
+                T.ColorJitter(brightness=0.3, contrast=0.3, saturation=0.2, hue=0.05),
+                T.ToTensor(),
+                T.Normalize(MEAN, STD),
+                T.RandomErasing(p=0.25, scale=(0.02, 0.15)),
+            ]
+        )
 
     def __len__(self) -> int:
         return len(self.samples)
@@ -231,7 +306,13 @@ class TestPhotos(Dataset):
 
     def __init__(self, samples: list[dict], boxes: dict, size: int, views=VIEWS) -> None:
         self.samples, self.boxes, self.views = samples, boxes, views
-        self.tf = T.Compose([T.Resize((size, size), interpolation=InterpolationMode.BICUBIC), T.ToTensor(), T.Normalize(MEAN, STD)])
+        self.tf = T.Compose(
+            [
+                T.Resize((size, size), interpolation=InterpolationMode.BICUBIC),
+                T.ToTensor(),
+                T.Normalize(MEAN, STD),
+            ]
+        )
 
     def __len__(self) -> int:
         return len(self.samples)
@@ -239,13 +320,20 @@ class TestPhotos(Dataset):
     def __getitem__(self, i: int) -> torch.Tensor:
         s = self.samples[i]
         img = open_photo(s["image"])
-        crop = {"whole": lambda: img, "own": lambda: img.crop(self.boxes[s["name"]]), "true": lambda: img.crop(roi_box(read_mask(s)))}
+        crop = {
+            "whole": lambda: img,
+            "own": lambda: img.crop(self.boxes[s["name"]]),
+            "true": lambda: img.crop(roi_box(read_mask(s))),
+        }
         return torch.stack([self.tf(crop[v]()) for v in self.views])
 
 
 # ------------------------------------------------------------------ training
-def mix(x: torch.Tensor, y: torch.Tensor, rng: np.random.Generator, share: float) -> tuple[torch.Tensor, torch.Tensor]:
-    """x and one-hot y. In `share` of the calls each photo is blended with another one, or gets a piece of it."""
+def mix(
+    x: torch.Tensor, y: torch.Tensor, rng: np.random.Generator, share: float
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """x and one-hot y. In `share` of the calls each photo is blended with another one, or gets a
+    piece of it."""
     if rng.random() >= share:
         return x, y
     other = torch.as_tensor(rng.permutation(len(x)), device=x.device)
@@ -257,7 +345,7 @@ def mix(x: torch.Tensor, y: torch.Tensor, rng: np.random.Generator, share: float
     ch, cw = round(h * side), round(w * side)
     top, left = rng.integers(0, h - ch + 1), rng.integers(0, w - cw + 1)
     x = x.clone()
-    x[..., top:top + ch, left:left + cw] = x[other][..., top:top + ch, left:left + cw]
+    x[..., top : top + ch, left : left + cw] = x[other][..., top : top + ch, left : left + cw]
     lam = 1 - ch * cw / (h * w)
     return x, lam * y + (1 - lam) * y[other]
 
@@ -266,30 +354,50 @@ def optimizer(model, cfg: DiseaseConfig) -> torch.optim.Optimizer:
     if cfg.layer_decay >= 1 or not hasattr(model, "group_matcher"):
         return torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
     from timm.optim import param_groups_layer_decay
-    groups = param_groups_layer_decay(model, cfg.weight_decay, no_weight_decay_list=model.no_weight_decay(), layer_decay=cfg.layer_decay)
-    return torch.optim.AdamW([{"params": g["params"], "weight_decay": g["weight_decay"], "lr": cfg.lr * g["lr_scale"]} for g in groups])
+
+    groups = param_groups_layer_decay(
+        model,
+        cfg.weight_decay,
+        no_weight_decay_list=model.no_weight_decay(),
+        layer_decay=cfg.layer_decay,
+    )
+    return torch.optim.AdamW(
+        [
+            {"params": g["params"], "weight_decay": g["weight_decay"], "lr": cfg.lr * g["lr_scale"]}
+            for g in groups
+        ]
+    )
 
 
 @torch.no_grad()
-def predict(model, samples: list[dict], boxes: dict, cfg: DiseaseConfig, views=VIEWS, mirror: bool = True) -> dict[str, np.ndarray]:
+def predict(
+    model, samples: list[dict], boxes: dict, cfg: DiseaseConfig, views=VIEWS, mirror: bool = True
+) -> dict[str, np.ndarray]:
     """view -> scores before softmax; mirror adds "<view>_mirror" for the mirrored photo."""
     device = next(model.parameters()).device.type
     model.eval()
     out: dict[str, list] = {}
-    dl = DataLoader(TestPhotos(samples, boxes, cfg.img_size, views), batch_size=max(1, cfg.batch_size), num_workers=cfg.workers)
+    dl = DataLoader(
+        TestPhotos(samples, boxes, cfg.img_size, views),
+        batch_size=max(1, cfg.batch_size),
+        num_workers=cfg.workers,
+    )
     for x in dl:
         n = len(x)
-        for flip in (False, True)[:1 + mirror]:
+        for flip in (False, True)[: 1 + mirror]:
             z = x.flatten(0, 1).to(device)
             with torch.autocast(device, dtype=torch.float16, enabled=device == "cuda"):
                 z = model(z.flip(-1) if flip else z)
             for k, v in enumerate(views):
-                out.setdefault(v + "_mirror" * flip, []).append(z.float().reshape(n, len(views), -1)[:, k].cpu().numpy())
+                out.setdefault(v + "_mirror" * flip, []).append(
+                    z.float().reshape(n, len(views), -1)[:, k].cpu().numpy()
+                )
     return {k: np.concatenate(v) for k, v in out.items()}
 
 
 def train(cfg: DiseaseConfig, make=build_classifier) -> bool:
-    """Train at most cfg.part_epochs more epochs. True when all epochs are done (final.pt is written)."""
+    """Train at most cfg.part_epochs more epochs. True when all epochs are done (final.pt is
+    written)."""
     device = "cuda" if torch.cuda.is_available() else "cpu"
     out = Path(cfg.out_dir) / cfg.name
     out.mkdir(parents=True, exist_ok=True)
@@ -297,18 +405,28 @@ def train(cfg: DiseaseConfig, make=build_classifier) -> bool:
         return True
     tr, va, _, names = task(json.loads(Path(cfg.data).read_text()), cfg.job)
     last = out / "last.pt"
-    model = make(len(names), cfg.net, pretrained=not last.exists(), drop_path=cfg.drop_path).to(device)
+    model = make(len(names), cfg.net, pretrained=not last.exists(), drop_path=cfg.drop_path).to(
+        device
+    )
     opt = optimizer(model, cfg)
     ds = TrainPhotos(tr, names, cfg.img_size, cfg.crop_share)
     count = Counter(ds.y)
     w = torch.tensor([count[c] ** -cfg.balance_power for c in ds.y], dtype=torch.double)
     draws = cfg.draws or len(tr)
-    micro = draws // (cfg.batch_size * cfg.accumulate) * cfg.accumulate  # batches per epoch, whole steps only
+    micro = (
+        draws // (cfg.batch_size * cfg.accumulate) * cfg.accumulate
+    )  # batches per epoch, whole steps only
     assert micro, "fewer photos per epoch than one step needs"
     steps = cfg.epochs * micro // cfg.accumulate
     warm = max(1, steps // cfg.epochs)
     sched = torch.optim.lr_scheduler.LambdaLR(
-        opt, lambda s: (s + 1) / warm if s < warm else 0.01 + 0.99 * 0.5 * (1 + math.cos(math.pi * (s - warm) / max(1, steps - warm))))
+        opt,
+        lambda s: (
+            (s + 1) / warm
+            if s < warm
+            else 0.01 + 0.99 * 0.5 * (1 + math.cos(math.pi * (s - warm) / max(1, steps - warm)))
+        ),
+    )
     scaler = torch.amp.GradScaler("cuda", enabled=device == "cuda")
     ema = WeightAverage(model, cfg.ema) if cfg.ema else None
     start, history = 0, []
@@ -322,14 +440,27 @@ def train(cfg: DiseaseConfig, make=build_classifier) -> bool:
     else:
         (out / "config.json").write_text(json.dumps(asdict(cfg), indent=2))
         (out / "classes.json").write_text(json.dumps(names, indent=1))
-        print(f"{cfg.name}: {len(names)} diseases, training photos {len(tr)} {dict(Counter(s['source'] for s in tr))}, "
-              f"validation {len(va)}, {sum(p.numel() for p in model.parameters()) / 1e6:.1f} M values", flush=True)
+        print(
+            f"{cfg.name}: {len(names)} diseases, training photos {len(tr)} "
+            f"{dict(Counter(s['source'] for s in tr))}, "
+            f"validation {len(va)}, {sum(p.numel() for p in model.parameters()) / 1e6:.1f} M "
+            "values",
+            flush=True,
+        )
     end = min(cfg.epochs, start + (cfg.part_epochs or cfg.epochs))
     for epoch in range(start, end):
-        seed_all(cfg.seed * 1000 + epoch)  # a continued run draws the same photos as an unbroken one
+        seed_all(
+            cfg.seed * 1000 + epoch
+        )  # a continued run draws the same photos as an unbroken one
         rng = np.random.default_rng(cfg.seed * 1000 + epoch)
-        dl = DataLoader(ds, batch_size=cfg.batch_size, sampler=WeightedRandomSampler(w, micro * cfg.batch_size),
-                        num_workers=cfg.workers, pin_memory=device == "cuda", drop_last=True)
+        dl = DataLoader(
+            ds,
+            batch_size=cfg.batch_size,
+            sampler=WeightedRandomSampler(w, micro * cfg.batch_size),
+            num_workers=cfg.workers,
+            pin_memory=device == "cuda",
+            drop_last=True,
+        )
         model.train()
         t0, total, skipped = time.time(), 0.0, 0
         opt.zero_grad(set_to_none=True)
@@ -356,25 +487,61 @@ def train(cfg: DiseaseConfig, make=build_classifier) -> bool:
                     sched.step()
                     if ema:
                         ema.update(model)
-        assert skipped < micro // cfg.accumulate, "every step of this epoch was skipped: the model is not learning"
+        assert (
+            skipped < micro // cfg.accumulate
+        ), "every step of this epoch was skipped: the model is not learning"
         seconds = time.time() - t0
         if ema:
             ema.swap(model)
         z = predict(model, va, {}, cfg, views=("whole",), mirror=False)["whole"]
         yv = np.array([names.index(s["disease"]) for s in va])
-        history.append({"epoch": epoch + 1, "loss": total / micro, "seconds": seconds, "val_top1": topk_accuracy(z, yv, 1), "skipped": skipped})
-        print(f"{cfg.name} epoch {epoch + 1}/{cfg.epochs}: loss {total / micro:.3f}, whole validation photos {100 * history[-1]['val_top1']:.1f}%, "
-              f"{seconds:.0f} s for {micro * cfg.batch_size} photos, skipped {skipped}, memory {ram_gb()} GB"
-              + (f", GPU {torch.cuda.max_memory_allocated() / 2**30:.1f} GB" if device == "cuda" else ""), flush=True)
+        history.append(
+            {
+                "epoch": epoch + 1,
+                "loss": total / micro,
+                "seconds": seconds,
+                "val_top1": topk_accuracy(z, yv, 1),
+                "skipped": skipped,
+            }
+        )
+        print(
+            f"{cfg.name} epoch {epoch + 1}/{cfg.epochs}: loss {total / micro:.3f}, whole "
+            f"validation photos {100 * history[-1]['val_top1']:.1f}%, "
+            f"{seconds:.0f} s for {micro * cfg.batch_size} photos, skipped {skipped}, memory "
+            f"{ram_gb()} GB"
+            + (
+                f", GPU {torch.cuda.max_memory_allocated() / 2**30:.1f} GB"
+                if device == "cuda"
+                else ""
+            ),
+            flush=True,
+        )
         if epoch + 1 == cfg.epochs:  # the averaged weights are in the model now
-            torch.save({k: v.half() if v.is_floating_point() else v for k, v in model.state_dict().items()}, out / "final.pt")
+            torch.save(
+                {
+                    k: v.half() if v.is_floating_point() else v
+                    for k, v in model.state_dict().items()
+                },
+                out / "final.pt",
+            )
         if ema:
             ema.swap(model)
         (out / "history.json").write_text(json.dumps(history, indent=1))
     if end < cfg.epochs:
         tmp = out / "last.tmp"
-        torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(), "scaler": scaler.state_dict(),
-                    "epoch": end, "history": history, "ema": ema.avg if ema else {}, "ema_steps": ema.steps if ema else 0}, tmp)
+        torch.save(
+            {
+                "model": model.state_dict(),
+                "opt": opt.state_dict(),
+                "sched": sched.state_dict(),
+                "scaler": scaler.state_dict(),
+                "epoch": end,
+                "history": history,
+                "ema": ema.avg if ema else {},
+                "ema_steps": ema.steps if ema else 0,
+            },
+            tmp,
+        )
         os.replace(tmp, last)
         return False
     last.unlink(missing_ok=True)  # 1.5 GB that nobody needs any more
@@ -383,12 +550,20 @@ def train(cfg: DiseaseConfig, make=build_classifier) -> bool:
 
 # ------------------------------------------------------------------ scoring
 def top(p: np.ndarray, y: np.ndarray, classes: int) -> dict:
-    return {"photos": len(y), "top1": topk_accuracy(p, y, 1), "top3": topk_accuracy(p, y, 3), "top5": topk_accuracy(p, y, 5),
-            "macro_f1": float(macro_f1(p.argmax(1), y, classes))}
+    return {
+        "photos": len(y),
+        "top1": topk_accuracy(p, y, 1),
+        "top3": topk_accuracy(p, y, 3),
+        "top5": topk_accuracy(p, y, 5),
+        "macro_f1": float(macro_f1(p.argmax(1), y, classes)),
+    }
 
 
-def view_scores(z: dict[str, np.ndarray], y: np.ndarray, classes: int, mask: np.ndarray | None = None) -> dict:
-    """Scores of every view, of both = whole + own, and of each with the mirrored photo averaged in."""
+def view_scores(
+    z: dict[str, np.ndarray], y: np.ndarray, classes: int, mask: np.ndarray | None = None
+) -> dict:
+    """Scores of every view, of both = whole + own, and of each with the mirrored photo averaged
+    in."""
     p = {k: softmax(v) for k, v in z.items()}
     p["both"] = (p["whole"] + p["own"]) / 2
     if "whole_mirror" in p:
@@ -411,17 +586,34 @@ def finish(cfg: DiseaseConfig, make=build_classifier) -> dict:
             boxes |= r["boxes"]
     photos = [s for s in (va if cfg.dev else te) if s["name"] in boxes]
     if not cfg.dev:
-        assert len(photos) == len(te), f"{len(te) - len(photos)} test photos have no box: the boxes job is not complete"
+        assert len(photos) == len(
+            te
+        ), f"{len(te) - len(photos)} test photos have no box: the boxes job is not complete"
     if cfg.job == "old":
         known = json.loads((Path(cfg.weights).parent / "classes.json").read_text())
         assert known == names, "notebook 03 has other diseases, or another order"
     model = make(len(names), cfg.net, pretrained=False)
-    model.load_state_dict(torch.load(cfg.weights if cfg.job == "old" else out / cfg.name / "final.pt", map_location="cpu", weights_only=True))
+    model.load_state_dict(
+        torch.load(
+            cfg.weights if cfg.job == "old" else out / cfg.name / "final.pt",
+            map_location="cpu",
+            weights_only=True,
+        )
+    )
     y = np.array([names.index(s["disease"]) for s in photos])
     z = predict(model.float().to(device), photos, boxes, cfg)
-    np.savez_compressed(out / f"{cfg.name}_scores.npz", y=y, names=np.array([s["name"] for s in photos]), **{k: v.astype(np.float16) for k, v in z.items()})
-    res = {"config": asdict(cfg), "classes": len(names), "views": view_scores(z, y, len(names)),
-           "values": sum(p.numel() for p in model.parameters())}
+    np.savez_compressed(
+        out / f"{cfg.name}_scores.npz",
+        y=y,
+        names=np.array([s["name"] for s in photos]),
+        **{k: v.astype(np.float16) for k, v in z.items()},
+    )
+    res = {
+        "config": asdict(cfg),
+        "classes": len(names),
+        "views": view_scores(z, y, len(names)),
+        "values": sum(p.numel() for p in model.parameters()),
+    }
     clean = np.array([not s["copied"] for s in photos])
     seen = np.array([not s["held"] for s in photos])
     if clean.any():
@@ -429,9 +621,18 @@ def finish(cfg: DiseaseConfig, make=build_classifier) -> dict:
     if seen.any() and not seen.all():
         res["our_112"] = view_scores(z, y, len(names), seen)
     pred = z["whole"].argmax(1)
-    res["by_disease"] = {n: [int((y == c).sum()), float((pred[y == c] == c).mean())] for c, n in enumerate(names) if (y == c).any()}
+    res["by_disease"] = {
+        n: [int((y == c).sum()), float((pred[y == c] == c).mean())]
+        for c, n in enumerate(names)
+        if (y == c).any()
+    }
     (out / f"{cfg.name}.json").write_text(json.dumps(res))
-    print(cfg.name, "| whole photo", {k: round(100 * v, 2) for k, v in res["views"]["whole"].items() if k != "photos"}, flush=True)
+    print(
+        cfg.name,
+        "| whole photo",
+        {k: round(100 * v, 2) for k, v in res["views"]["whole"].items() if k != "photos"},
+        flush=True,
+    )
     return res
 
 
@@ -441,21 +642,24 @@ def tight_box(mask: np.ndarray) -> tuple[int, int, int, int] | None:
     return (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1) if len(xs) else None
 
 
-def spot_boxes(mask: np.ndarray, most: int = 12, min_share: float = 0.0005) -> list[tuple[int, int, int, int]]:
+def spot_boxes(
+    mask: np.ndarray, most: int = 12, min_share: float = 0.0005
+) -> list[tuple[int, int, int, int]]:
     """Boxes of the separate lesions, largest first. Specks below 0.05% of the photo get none."""
     boxes = lesion_boxes(mask, max(1, math.ceil(min_share * mask.size)))
     return sorted(boxes, key=lambda b: -(b[2] - b[0]) * (b[3] - b[1]))[:most]
 
 
 def mark_in(boxes, img: Image.Image, mark, margin: float = 0.1) -> np.ndarray:
-    """Run mark(photo part) -> mask on each box plus a margin, and keep only what lies inside the box itself."""
+    """Run mark(photo part) -> mask on each box plus a margin, and keep only what lies inside the
+    box itself."""
     w, h = img.size
     out = np.zeros((h, w), np.uint8)
     for x0, y0, x1, y1 in boxes:
         mx, my = round(margin * (x1 - x0)), round(margin * (y1 - y0))
         a, b, c, d = max(0, x0 - mx), max(0, y0 - my), min(w, x1 + mx), min(h, y1 + my)
         part = mark(img.crop((a, b, c, d)))
-        out[y0:y1, x0:x1] |= part[y0 - b:y1 - b, x0 - a:x1 - a]
+        out[y0:y1, x0:x1] |= part[y0 - b : y1 - b, x0 - a : x1 - a]
     return out
 
 
@@ -476,22 +680,41 @@ def box_masks(img: Image.Image, true: np.ndarray, mark) -> dict[str, np.ndarray]
     """
     found = mark(img)
     own, one, many = tight_box(found), tight_box(true), spot_boxes(true)
-    return {"photo": found, "own_box": mark_in([own], img, mark) if own else found, "true_box": mark_in([one] if one else [], img, mark),
-            "true_boxes": mark_in(many, img, mark), "fill_box": fill([one] if one else [], true.shape), "fill_boxes": fill(many, true.shape)}
+    return {
+        "photo": found,
+        "own_box": mark_in([own], img, mark) if own else found,
+        "true_box": mark_in([one] if one else [], img, mark),
+        "true_boxes": mark_in(many, img, mark),
+        "fill_box": fill([one] if one else [], true.shape),
+        "fill_boxes": fill(many, true.shape),
+    }
 
 
 def box_dice(cfg: DiseaseConfig, mark=None) -> dict:
     """The boxes job: own crops for the classifiers, and Dice for all ways of box_masks()."""
     samples = json.loads(Path(cfg.data).read_text())
-    photos = [s for s in samples if s["split"] == ("val" if cfg.dev else "test") or (s["held"] and not cfg.dev)]
+    photos = [
+        s
+        for s in samples
+        if s["split"] == ("val" if cfg.dev else "test") or (s["held"] and not cfg.dev)
+    ]
     if cfg.dev:
-        photos = photos[::max(1, len(photos) // 60)]
-    photos = photos[cfg.shard::cfg.shards]
+        photos = photos[:: max(1, len(photos) // 60)]
+    photos = photos[cfg.shard :: cfg.shards]
     if mark is None:
         from .train_lesion_v2 import V2Config, load_model
 
         device, le = "cuda" if torch.cuda.is_available() else "cpu", cfg.lesion
-        model = load_model(V2Config("", "", repo_dir=le["repo_dir"], size=le["size"], checkpoint=le["checkpoint"]), le["weights"]).to(device).eval()
+        model = (
+            load_model(
+                V2Config(
+                    "", "", repo_dir=le["repo_dir"], size=le["size"], checkpoint=le["checkpoint"]
+                ),
+                le["weights"],
+            )
+            .to(device)
+            .eval()
+        )
         mark = lambda im: predict_mask(model, im, le["img_size"], device)
     t0, rows, boxes = time.time(), [], {}
     for i, s in enumerate(photos):
@@ -499,11 +722,29 @@ def box_dice(cfg: DiseaseConfig, mark=None) -> dict:
         masks = box_masks(img, true, mark)
         boxes[s["name"]] = roi_box(masks["photo"])
         for way, m in masks.items():
-            rows.append({"way": way, "image": s["name"], "held": s["held"], "copied": s["copied"], "dice": dice(m, true),
-                         "true_share": 100 * float(true.mean()), "pred_share": 100 * float(m.mean())})
+            rows.append(
+                {
+                    "way": way,
+                    "image": s["name"],
+                    "held": s["held"],
+                    "copied": s["copied"],
+                    "dice": dice(m, true),
+                    "true_share": 100 * float(true.mean()),
+                    "pred_share": 100 * float(m.mean()),
+                }
+            )
         if (i + 1) % 100 == 0:
-            print(f"{cfg.name}: {i + 1}/{len(photos)} photos, {(time.time() - t0) / (i + 1):.2f} s each", flush=True)
-    res = {"config": asdict(cfg), "boxes": boxes, "rows": rows, "seconds_per_photo": (time.time() - t0) / max(1, len(photos))}
+            print(
+                f"{cfg.name}: {i + 1}/{len(photos)} photos, {(time.time() - t0) / (i + 1):.2f} s "
+                "each",
+                flush=True,
+            )
+    res = {
+        "config": asdict(cfg),
+        "boxes": boxes,
+        "rows": rows,
+        "seconds_per_photo": (time.time() - t0) / max(1, len(photos)),
+    }
     Path(cfg.out_dir).mkdir(parents=True, exist_ok=True)
     (Path(cfg.out_dir) / f"{cfg.name}.json").write_text(json.dumps(res))
     print(f"{cfg.name}: {len(photos)} photos, {res['seconds_per_photo']:.2f} s each", flush=True)
@@ -511,16 +752,33 @@ def box_dice(cfg: DiseaseConfig, mark=None) -> dict:
 
 
 def dice_table(out_dir: str | Path, dev: bool = False) -> dict:
-    """group -> way -> dice_report. Groups: our 112 diseases, the same without copies, the held-out diseases."""
-    rows = [r for f in sorted(Path(out_dir).glob("boxes_*.json")) for j in [json.loads(f.read_text())] if j["config"]["dev"] == dev for r in j["rows"]]
-    groups = {"test": lambda r: not r["held"], "test_no_copies": lambda r: not r["held"] and not r["copied"], "held_out": lambda r: r["held"]}
+    """group -> way -> dice_report. Groups: our 112 diseases, the same without copies, the
+    held-out diseases."""
+    rows = [
+        r
+        for f in sorted(Path(out_dir).glob("boxes_*.json"))
+        for j in [json.loads(f.read_text())]
+        if j["config"]["dev"] == dev
+        for r in j["rows"]
+    ]
+    groups = {
+        "test": lambda r: not r["held"],
+        "test_no_copies": lambda r: not r["held"] and not r["copied"],
+        "held_out": lambda r: r["held"],
+    }
     ways = list(dict.fromkeys(r["way"] for r in rows))
-    return {g: {w: dice_report([r for r in rows if r["way"] == w and ok(r)]) for w in ways} for g, ok in groups.items()}
+    return {
+        g: {w: dice_report([r for r in rows if r["way"] == w and ok(r)]) for w in ways}
+        for g, ok in groups.items()
+    }
 
 
 def print_results(out_dir: str | Path, dev: bool = False) -> dict:
     res = {"dice": dice_table(out_dir, dev), "diseases": {}}
-    print(f"paper: PlantHealthNet, 115 diseases, whole photo: top-1 {PAPER['top1']}, top-5 {PAPER['top5']}; Dice {PAPER['dice']}\n")
+    print(
+        f"paper: PlantHealthNet, 115 diseases, whole photo: top-1 {PAPER['top1']}, top-5 "
+        f"{PAPER['top5']}; Dice {PAPER['dice']}\n"
+    )
     for job in ("old", "control", "fair", "main"):
         f = Path(out_dir) / (job + ("_dev" if dev else "") + ".json")
         if not f.exists():
@@ -530,13 +788,19 @@ def print_results(out_dir: str | Path, dev: bool = False) -> dict:
         print(f"{job}: {r['classes']} diseases, {r['values'] / 1e6:.1f} M values")
         for part in ("views", "our_112", "no_copies"):
             for v, s in r.get(part, {}).items():
-                print(f"  {part:9s} {v:13s} photos {s['photos']:5d} | top-1 {100 * s['top1']:.2f} | top-3 {100 * s['top3']:.2f} | "
-                      f"top-5 {100 * s['top5']:.2f} | macro F1 {100 * s['macro_f1']:.2f}")
+                print(
+                    f"  {part:9s} {v:13s} photos {s['photos']:5d} | top-1 {100 * s['top1']:.2f} | "
+                    f"top-3 {100 * s['top3']:.2f} | "
+                    f"top-5 {100 * s['top5']:.2f} | macro F1 {100 * s['macro_f1']:.2f}"
+                )
     print("\nDice in percent: mean over the photos | all pixels together")
     for g, ways in res["dice"].items():
         for w, s in ways.items():
             if s["images"]:
-                print(f"  {g:15s} {w:11s} photos {s['images']:5d} | {100 * s['mean_dice']:.2f} | {100 * s['pooled_dice']:.2f}")
+                print(
+                    f"  {g:15s} {w:11s} photos {s['images']:5d} | {100 * s['mean_dice']:.2f} | "
+                    f"{100 * s['pooled_dice']:.2f}"
+                )
     return res
 
 
@@ -551,7 +815,16 @@ def run(cfg: DiseaseConfig) -> None:
         done = lambda: len(json.loads(hist.read_text())) if hist.exists() else 0
         while not final.exists():
             before = done()
-            rc = subprocess.run([sys.executable, "-u", "-m", "agricl.train_diseases", json.dumps(asdict(cfg)), "part"]).returncode
+            rc = subprocess.run(
+                [
+                    sys.executable,
+                    "-u",
+                    "-m",
+                    "agricl.training.train_diseases",
+                    json.dumps(asdict(cfg)),
+                    "part",
+                ]
+            ).returncode
             if not final.exists() and done() <= before:
                 raise RuntimeError(f"{cfg.name} stopped in epoch {before + 1} (exit code {rc})")
             if rc:

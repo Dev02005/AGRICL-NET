@@ -3,7 +3,7 @@ import math
 import numpy as np
 import pytest
 
-from agricl.metrics import SegMeter, dice, iou, r2_score, rmse
+from agricl.evaluation.metrics import SegMeter, dice, iou, r2_score, rmse
 
 
 def test_iou_dice_half_overlap():

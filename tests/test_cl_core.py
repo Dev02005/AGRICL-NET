@@ -8,7 +8,15 @@ from agricl.cl.core import average_incremental_accuracy, forgetting, herding_sel
 
 def fake_records():
     recs = []
-    for p, n in [("apple", 6), ("wheat", 5), ("corn", 4), ("tomato", 4), ("grape", 3), ("pea", 2), ("bean", 2)]:
+    for p, n in [
+        ("apple", 6),
+        ("wheat", 5),
+        ("corn", 4),
+        ("tomato", 4),
+        ("grape", 3),
+        ("pea", 2),
+        ("bean", 2),
+    ]:
         for k in range(n):
             recs.append(R(plant=p, disease=f"{p} d{k}"))
             recs.append(R(plant=p, disease=f"{p} d{k}"))  # duplicates are fine
@@ -45,9 +53,7 @@ def test_herding_m_larger_than_class():
 
 
 def test_cl_metrics():
-    acc = np.array([[0.9, np.nan, np.nan],
-                    [0.7, 0.8, np.nan],
-                    [0.6, 0.5, 0.9]])
+    acc = np.array([[0.9, np.nan, np.nan], [0.7, 0.8, np.nan], [0.6, 0.5, 0.9]])
     assert forgetting(acc) == pytest.approx(((0.9 - 0.6) + (0.8 - 0.5)) / 2)
     assert average_incremental_accuracy([0.9, 0.75, 0.66]) == pytest.approx(0.77)
     assert forgetting(np.array([[0.5]])) == 0.0

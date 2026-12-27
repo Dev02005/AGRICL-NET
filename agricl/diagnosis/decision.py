@@ -20,9 +20,10 @@ MIN_LESION_SHARE = 0.5  # percent of the leaf; below this the leaf counts as les
 MESSAGES = {
     "disease": "Disease identified.",
     "unknown": "Unknown disease: the symptoms do not match any disease the system knows well. "
-               "Please consult an expert.",  # the app says whether the photo was saved
-    "uncertain": "Uncertain: the classifier suggests a disease, but almost no diseased area was found. "
-                 "Take a closer photo of the affected part.",
+    "Please consult an expert.",  # the app says whether the photo was saved
+    "uncertain": "Uncertain: the classifier suggests a disease, but almost no diseased area was "
+    "found. "
+    "Take a closer photo of the affected part.",
     "no_disease": "No diseased area found. If you can see symptoms, take a closer, sharper photo.",
 }
 
@@ -36,8 +37,13 @@ class Decision:
     message: str
 
 
-def decide(probs: np.ndarray, class_names: list[str], threshold: float, lesion_share: float,
-           min_lesion_share: float = MIN_LESION_SHARE) -> Decision:
+def decide(
+    probs: np.ndarray,
+    class_names: list[str],
+    threshold: float,
+    lesion_share: float,
+    min_lesion_share: float = MIN_LESION_SHARE,
+) -> Decision:
     """probs: calibrated class probabilities for one image (sums to 1).
     lesion_share: severity percent (lesion pixels / leaf pixels)."""
     order = np.argsort(-probs)[:3]
@@ -53,4 +59,6 @@ def decide(probs: np.ndarray, class_names: list[str], threshold: float, lesion_s
         status = "uncertain"
     else:
         status = "no_disease"
-    return Decision(status, top3[0][0] if status == "disease" else None, conf, top3, MESSAGES[status])
+    return Decision(
+        status, top3[0][0] if status == "disease" else None, conf, top3, MESSAGES[status]
+    )

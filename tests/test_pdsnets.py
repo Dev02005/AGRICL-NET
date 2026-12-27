@@ -3,9 +3,16 @@ import pytest
 from PIL import Image
 
 from agricl.data.pdsnets import (
-    BACKGROUND, HEALTHY, SPOT, decode_label, find_root, load_image, load_label, load_records,
+    BACKGROUND,
+    HEALTHY,
+    SPOT,
+    decode_label,
+    find_root,
+    load_image,
+    load_label,
+    load_records,
 )
-from agricl.eval_pdsnets import clip_to, evaluate_pdsnets
+from agricl.evaluation.eval_pdsnets import clip_to, evaluate_pdsnets
 
 
 def gray_label(spot_rows: int) -> np.ndarray:
@@ -32,7 +39,11 @@ def test_records_and_labels(tmp_path):
     root = make_dataset(tmp_path)
     assert find_root(tmp_path) == root
     recs = load_records(root)
-    assert [r.disease for r in recs] == ["apple rust", "soybean bacterial blight", "wheat stripe rust"]
+    assert [r.disease for r in recs] == [
+        "apple rust",
+        "soybean bacterial blight",
+        "wheat stripe rust",
+    ]
     lab = load_label(recs[0])
     assert lab.shape == (40, 40)
     assert (lab[:, :20] == BACKGROUND).all() and lab[0, 30] == SPOT and lab[39, 30] == HEALTHY
@@ -53,6 +64,7 @@ def test_palette_label(tmp_path):
     p.putpalette([0, 0, 0, 128, 128, 128, 255, 255, 255] + [0] * 759)
     p.save(tmp_path / "x_label.png")
     from agricl.data.pdsnets import PdsRecord
+
     rec = PdsRecord(tmp_path / "x.jpg", tmp_path / "x_label.png", "d")
     assert load_label(rec).tolist() == [[0, 1, 2]]
 
@@ -67,11 +79,18 @@ def test_evaluate_perfect_and_leaf_error(tmp_path):
     systems = {
         "perfect": lambda img, rgb, spot, leaf, cache: (spot, leaf),
         "whole image as leaf": lambda img, rgb, spot, leaf, cache: (spot, np.ones_like(leaf)),
-        "lesions clipped": lambda img, rgb, spot, leaf, cache: (clip_to(np.ones_like(spot), spot), leaf),
+        "lesions clipped": lambda img, rgb, spot, leaf, cache: (
+            clip_to(np.ones_like(spot), spot),
+            leaf,
+        ),
     }
     out = evaluate_pdsnets(recs, systems, out_csv=str(tmp_path / "rows.csv"))
     p = out["perfect"]["all"]
-    assert p["images"] == 3 and p["severity_rmse"] == pytest.approx(0) and p["severity_r2"] == pytest.approx(1)
+    assert (
+        p["images"] == 3
+        and p["severity_rmse"] == pytest.approx(0)
+        and p["severity_r2"] == pytest.approx(1)
+    )
     assert p["mean_lesion_dice"] == 1 and p["mean_leaf_iou"] == 1 and p["level_accuracy"] == 1
     # true severities 10%, 25%, 50% of the leaf; a leaf twice too big halves them
     assert p["mean_true_severity"] == pytest.approx((10 + 25 + 50) / 3)
@@ -79,14 +98,18 @@ def test_evaluate_perfect_and_leaf_error(tmp_path):
     assert w["mean_leaf_iou"] == pytest.approx(0.5)
     assert w["severity_mae"] == pytest.approx((5 + 12.5 + 25) / 3)
     assert out["lesions clipped"]["all"]["severity_rmse"] == pytest.approx(0)
-    assert set(out["perfect"]["by_disease"]) == {"apple rust", "soybean bacterial blight", "wheat stripe rust"}
+    assert set(out["perfect"]["by_disease"]) == {
+        "apple rust",
+        "soybean bacterial blight",
+        "wheat stripe rust",
+    }
     assert (tmp_path / "rows.csv").read_text().count("\n") == 1 + 3 * 3
     splits = out["perfect"]["by_split"]
     assert sum(v["images"] for v in splits.values()) == 3 and set(splits) <= {"dev", "test"}
 
 
 def test_split_is_fixed_and_balanced():
-    from agricl.eval_pdsnets import split_of
+    from agricl.evaluation.eval_pdsnets import split_of
 
     names = [f"Wheat_{i:04d}.jpg" for i in range(400)]
     assert [split_of(n) for n in names] == [split_of(n) for n in names]

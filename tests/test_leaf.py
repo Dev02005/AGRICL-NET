@@ -1,6 +1,13 @@
 import numpy as np
 
-from agricl.leaf import choose_mask, erode, excess_green, otsu_threshold, sample_points, vegetation_mask
+from agricl.diagnosis.leaf import (
+    choose_mask,
+    erode,
+    excess_green,
+    otsu_threshold,
+    sample_points,
+    vegetation_mask,
+)
 
 
 def green_leaf_on_soil():
@@ -61,7 +68,12 @@ def test_choose_mask_prefers_agreement():
 
 
 # ---------------------------------------------------------------- lesion-anchored leaf
-from agricl.leaf import anchored_vegetation_mask, choose_leaf_mask, dilate, label_components  # noqa: E402
+from agricl.diagnosis.leaf import (
+    anchored_vegetation_mask,
+    choose_leaf_mask,
+    dilate,
+    label_components,
+)  # noqa: E402
 
 
 def two_leaves():
@@ -97,15 +109,15 @@ def test_anchored_vegetation_keeps_only_the_diseased_leaf():
 
 def test_choose_leaf_mask_picks_smallest_leaf_containing_lesions():
     lesion = np.zeros((20, 20), np.uint8)
-    lesion[8:10, 8:10] = 1                   # 4 px
-    spot = lesion.copy()                     # just the spot: rejected
+    lesion[8:10, 8:10] = 1  # 4 px
+    spot = lesion.copy()  # just the spot: rejected
     leaf = np.zeros_like(lesion)
-    leaf[4:14, 4:14] = 1                     # the leaf: chosen
+    leaf[4:14, 4:14] = 1  # the leaf: chosen
     plant = np.zeros_like(lesion)
-    plant[1:17, 1:17] = 1                    # bigger, covers as well: not chosen
-    scene = np.ones_like(lesion)             # fills the photo: rejected
+    plant[1:17, 1:17] = 1  # bigger, covers as well: not chosen
+    scene = np.ones_like(lesion)  # fills the photo: rejected
     other = np.zeros_like(lesion)
-    other[15:20, 15:20] = 1                  # no lesion inside: rejected
+    other[15:20, 15:20] = 1  # no lesion inside: rejected
     masks = np.stack([spot, plant, leaf, scene, other])
     out = choose_leaf_mask(masks, np.array([0.99, 0.95, 0.8, 0.99, 0.99]), lesion)
     assert (out == leaf).all()

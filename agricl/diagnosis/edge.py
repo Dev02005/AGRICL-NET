@@ -73,16 +73,27 @@ def lesion_from_logits(logits: np.ndarray, out_hw: tuple[int, int]) -> np.ndarra
 
 
 def average_views(own: np.ndarray, whole: np.ndarray) -> np.ndarray:
-    """Scores of the view "both": the logarithm of the average probability, so a temperature works on it as well."""
+    """Scores of the view "both": the logarithm of the average probability, so a temperature
+    works on it as well."""
     return np.log(np.clip((softmax(own) + softmax(whole)) / 2, 1e-12, 1))
 
 
 class EdgePredictor:
-    def __init__(self, bundle_dir: str | Path | None = None, *, lesion_model: Model | None = None,
-                 classifier: Model | None = None, classes: list[str] | None = None,
-                 temperature: float = 1.0, threshold: float = 0.0,
-                 lesion_size: int = 352, cls_size: int = 224, threads: int | None = None,
-                 plant_checker: Callable | None = None, view: str = "own") -> None:
+    def __init__(
+        self,
+        bundle_dir: str | Path | None = None,
+        *,
+        lesion_model: Model | None = None,
+        classifier: Model | None = None,
+        classes: list[str] | None = None,
+        temperature: float = 1.0,
+        threshold: float = 0.0,
+        lesion_size: int = 352,
+        cls_size: int = 224,
+        threads: int | None = None,
+        plant_checker: Callable | None = None,
+        view: str = "own",
+    ) -> None:
         if bundle_dir is not None:
             d = Path(bundle_dir)
             cfg = json.loads((d / "edge_bundle.json").read_text())
@@ -106,8 +117,11 @@ class EdgePredictor:
         self.plant_checker = plant_checker  # None: no plant and health check (older bundles)
 
     def name_scores(self, img: Image.Image, crop_box: tuple[int, int, int, int]) -> np.ndarray:
-        """(1, classes) scores before softmax, from the view of the photo this bundle was measured with."""
-        run = lambda part: np.asarray(self.classifier(to_input(part, self.cls_size, Image.BICUBIC)), np.float64).reshape(1, -1)
+        """(1, classes) scores before softmax, from the view of the photo this bundle was
+        measured with."""
+        run = lambda part: np.asarray(
+            self.classifier(to_input(part, self.cls_size, Image.BICUBIC)), np.float64
+        ).reshape(1, -1)
         if self.view == "whole":
             return run(img)
         own = run(img.crop(crop_box))
@@ -119,7 +133,9 @@ class EdgePredictor:
         img = img.convert("RGB")
         rgb = np.array(img)
         quality = check_quality(img)
-        lesion = lesion_from_logits(self.lesion_model(to_input(img, self.lesion_size)), rgb.shape[:2])
+        lesion = lesion_from_logits(
+            self.lesion_model(to_input(img, self.lesion_size)), rgb.shape[:2]
+        )
         t["lesion"] = time.perf_counter() - s
 
         s = time.perf_counter()
@@ -139,10 +155,24 @@ class EdgePredictor:
             check = self.plant_checker(img)
             t["plant_check"] = time.perf_counter() - s
         decision = combine(probs, self.classes, self.threshold, sev.percent, check)
-        advice = healthy_advice() if decision.status == "healthy" else advice_for(decision.disease, sev.level)
+        advice = (
+            healthy_advice()
+            if decision.status == "healthy"
+            else advice_for(decision.disease, sev.level)
+        )
 
         return Diagnosis(
-            image=rgb, quality=quality, lesion=lesion, leaf=leaf, severity=sev, boxes=boxes,
-            decision=decision, advice=advice, crop_box=crop_box,
-            overlay=overlay_masks(rgb, leaf, lesion, boxes), cam_overlay=None, timings=t, plant=check,
+            image=rgb,
+            quality=quality,
+            lesion=lesion,
+            leaf=leaf,
+            severity=sev,
+            boxes=boxes,
+            decision=decision,
+            advice=advice,
+            crop_box=crop_box,
+            overlay=overlay_masks(rgb, leaf, lesion, boxes),
+            cam_overlay=None,
+            timings=t,
+            plant=check,
         )

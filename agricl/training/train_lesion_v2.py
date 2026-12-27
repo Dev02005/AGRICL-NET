@@ -35,15 +35,28 @@ from PIL import Image
 from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler
 from torchvision.transforms import ColorJitter, InterpolationMode
 
-from .data.healthy import Item
-from .data.lesion_dataset import MEAN, STD, preprocess
-from .data.plantseg import Record, load_image, load_lesion_mask, load_records, open_photo, split_seen_unseen
-from .metrics import dice
-from .models.sam2unet import LesionSAM2UNet, structure_loss
+from ..data.healthy import Item
+from ..data.lesion_dataset import MEAN, STD, preprocess
+from ..data.plantseg import (
+    Record,
+    load_image,
+    load_lesion_mask,
+    load_records,
+    open_photo,
+    split_seen_unseen,
+)
+from ..evaluation.metrics import dice
+from ..models.sam2unet import LesionSAM2UNet, structure_loss
+from .common import seed_all
 from .train_lesion import _as_tuple, _load_trainable, _trainable_state, evaluate, predict_mask
 
 MAX_SKIPPED = 30  # skipped steps in a row before training stops: the GPU number range should settle long before
-SIZE_GROUPS = ((0.0, 5.0), (5.0, 15.0), (15.0, 30.0), (30.0, 100.01))  # lesion share of the photo, percent
+SIZE_GROUPS = (
+    (0.0, 5.0),
+    (5.0, 15.0),
+    (15.0, 30.0),
+    (30.0, 100.01),
+)  # lesion share of the photo, percent
 
 
 @dataclass
@@ -60,7 +73,9 @@ class V2Config:
     lr: float = 5e-4  # half of notebook 01: the model is already trained
     weight_decay: float = 5e-4
     dice_weight: float = 1.0
-    small_power: float = 0.5  # 0: every photo equally often; 0.5: a 1% lesion 5 times as often as a 25% one
+    small_power: float = (
+        0.5  # 0: every photo equally often; 0.5: a 1% lesion 5 times as often as a 25% one
+    )
     healthy_share: float = 0.2  # share of healthy photos in each epoch
     zoom_p: float = 0.5  # share of photos zoomed in on a part
     zoom_min: float = 0.4  # smallest part: 40% of the width and height
@@ -87,8 +102,13 @@ def build_splits(cfg: V2Config, healthy: list[Item] = ()) -> dict:
     return splits
 
 
-def sample_weights(lesion_ratios, n_healthy: int, small_power: float = 0.5, healthy_share: float = 0.2,
-                   floor: float = 0.01) -> np.ndarray:
+def sample_weights(
+    lesion_ratios,
+    n_healthy: int,
+    small_power: float = 0.5,
+    healthy_share: float = 0.2,
+    floor: float = 0.01,
+) -> np.ndarray:
     """Draw weight per photo: diseased photos first (smaller lesion = drawn more often, lesions below
     `floor` count as `floor`), then n_healthy healthy ones that together get healthy_share."""
     d = np.maximum(np.asarray(lesion_ratios, float), floor) ** -small_power
@@ -99,7 +119,8 @@ def sample_weights(lesion_ratios, n_healthy: int, small_power: float = 0.5, heal
 
 
 def zoom_box(mask: np.ndarray, zoom_min: float) -> tuple[int, int, int, int]:
-    """(top, left, height, width) of a random part of the photo, around a random lesion pixel if there is one."""
+    """(top, left, height, width) of a random part of the photo, around a random lesion pixel if
+    there is one."""
     h, w = mask.shape
     s = random.uniform(zoom_min, 1.0)
     ch, cw = max(1, round(h * s)), max(1, round(w * s))
@@ -113,10 +134,17 @@ def zoom_box(mask: np.ndarray, zoom_min: float) -> tuple[int, int, int, int]:
 
 
 class MixedLesionDataset(Dataset):
-    """PlantSeg records followed by healthy photos (empty mask), augmented as in notebook 01 plus zooming in."""
+    """PlantSeg records followed by healthy photos (empty mask), augmented as in notebook 01 plus
+    zooming in."""
 
-    def __init__(self, records: list[Record], healthy: list[Path], size: int, zoom_p: float = 0.0,
-                 zoom_min: float = 0.4) -> None:
+    def __init__(
+        self,
+        records: list[Record],
+        healthy: list[Path],
+        size: int,
+        zoom_p: float = 0.0,
+        zoom_min: float = 0.4,
+    ) -> None:
         self.zoom_p, self.zoom_min = zoom_p, zoom_min
         self.records, self.healthy, self.size = list(records), list(healthy), size
         self.jitter = ColorJitter(brightness=0.3, contrast=0.2, saturation=0.2, hue=0.05)
@@ -145,7 +173,10 @@ class MixedLesionDataset(Dataset):
         if k:
             img, mask = img.rotate(90 * k), mask.rotate(90 * k)
         x = TF.normalize(TF.to_tensor(self.jitter(img)), MEAN, STD)
-        return {"image": x, "mask": torch.from_numpy((np.array(mask) > 127).astype(np.float32))[None]}
+        return {
+            "image": x,
+            "mask": torch.from_numpy((np.array(mask) > 127).astype(np.float32))[None],
+        }
 
 
 # ------------------------------------------------------------------ loss
@@ -162,12 +193,15 @@ def dice_loss(logits: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
 
 
 def total_loss(outs, mask: torch.Tensor, dice_weight: float = 1.0) -> torch.Tensor:
-    return sum(structure_loss(o.float(), mask) + dice_weight * dice_loss(o.float(), mask) for o in outs)
+    return sum(
+        structure_loss(o.float(), mask) + dice_weight * dice_loss(o.float(), mask) for o in outs
+    )
 
 
 # ------------------------------------------------------------------ helpers for a steadier model
 class WeightAverage:
-    """Running average of the trained weights (EMA). swap() exchanges it with the model's own weights."""
+    """Running average of the trained weights (EMA). swap() exchanges it with the model's own
+    weights."""
 
     def __init__(self, model: torch.nn.Module, decay: float) -> None:
         self.decay, self.steps = decay, 0
@@ -198,9 +232,12 @@ class WeightAverage:
 
 class FlipAverage(torch.nn.Module):
     """Averages the model's answer over the photo and its mirrored copies. Subtracting the threshold's logit
-    makes the usual cut-off of 0.5 act like `threshold`, so evaluate() and predict_mask() work unchanged."""
+    makes the usual cut-off of 0.5 act like `threshold`, so evaluate() and predict_mask() work unchanged.
+    """
 
-    def __init__(self, model: torch.nn.Module, threshold: float = 0.5, flips=((), (3,), (2,))) -> None:
+    def __init__(
+        self, model: torch.nn.Module, threshold: float = 0.5, flips=((), (3,), (2,))
+    ) -> None:
         super().__init__()
         self.model, self.flips = model, flips
         self.shift = math.log(threshold / (1 - threshold))
@@ -214,9 +251,15 @@ class FlipAverage(torch.nn.Module):
 
 
 @torch.no_grad()
-def best_threshold(model, records, img_size: int, device: str,
-                   tries=(0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85)) -> tuple[float, float]:
-    """(cut-off with the best mean Dice, that Dice). Use validation photos only, never the test photos."""
+def best_threshold(
+    model,
+    records,
+    img_size: int,
+    device: str,
+    tries=(0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85),
+) -> tuple[float, float]:
+    """(cut-off with the best mean Dice, that Dice). Use validation photos only, never the test
+    photos."""
     model.to(device).eval()
     scores = np.zeros((len(records), len(tries)))
     for i, r in enumerate(records):
@@ -241,7 +284,9 @@ def load_model(cfg: V2Config, state_path: str | Path | None = None) -> torch.nn.
 def healthy_marked(model, paths: list[Path], img_size: int, device: str) -> list[float]:
     """Percent of each healthy photo that the model wrongly marks as lesion (best: 0)."""
     model.eval()
-    return [100.0 * float(predict_mask(model, open_photo(p), img_size, device).mean()) for p in paths]
+    return [
+        100.0 * float(predict_mask(model, open_photo(p), img_size, device).mean()) for p in paths
+    ]
 
 
 def ram_gb() -> float | None:
@@ -259,12 +304,6 @@ def ram_gb() -> float | None:
     return round(total / 2**30, 2)
 
 
-def seed_all(seed: int) -> None:
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-
-
 def train(cfg: V2Config, splits: dict, model: torch.nn.Module | None = None) -> torch.nn.Module:
     seed_all(cfg.seed)
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -277,18 +316,35 @@ def train(cfg: V2Config, splits: dict, model: torch.nn.Module | None = None) -> 
     model.to(device)
     net = torch.nn.DataParallel(model) if torch.cuda.device_count() > 1 else model
     params = [p for p in model.parameters() if p.requires_grad]
-    ds = MixedLesionDataset(splits["train"], splits["healthy_train"], cfg.img_size, cfg.zoom_p, cfg.zoom_min)
-    w = sample_weights([r.lesion_ratio for r in splits["train"]], len(splits["healthy_train"]), cfg.small_power,
-                       cfg.healthy_share)
+    ds = MixedLesionDataset(
+        splits["train"], splits["healthy_train"], cfg.img_size, cfg.zoom_p, cfg.zoom_min
+    )
+    w = sample_weights(
+        [r.lesion_ratio for r in splits["train"]],
+        len(splits["healthy_train"]),
+        cfg.small_power,
+        cfg.healthy_share,
+    )
     n_healthy_share = cfg.healthy_share if splits["healthy_train"] else 0.0
-    draws = max(cfg.batch_size, round(len(splits["train"]) / (1 - n_healthy_share)))  # as many diseased draws as photos
-    loader = DataLoader(ds, batch_size=cfg.batch_size, sampler=WeightedRandomSampler(torch.from_numpy(w), draws),
-                        num_workers=cfg.workers, pin_memory=device == "cuda", drop_last=True,
-                        persistent_workers=cfg.workers > 0)
+    draws = max(
+        cfg.batch_size, round(len(splits["train"]) / (1 - n_healthy_share))
+    )  # as many diseased draws as photos
+    loader = DataLoader(
+        ds,
+        batch_size=cfg.batch_size,
+        sampler=WeightedRandomSampler(torch.from_numpy(w), draws),
+        num_workers=cfg.workers,
+        pin_memory=device == "cuda",
+        drop_last=True,
+        persistent_workers=cfg.workers > 0,
+    )
     opt = torch.optim.AdamW(params, lr=cfg.lr, weight_decay=cfg.weight_decay)
     steps, warm = cfg.epochs * len(loader), max(1, min(200, len(loader)))
     sched = torch.optim.lr_scheduler.LambdaLR(
-        opt, lambda s: min(1.0, (s + 1) / warm) * (0.01 + 0.99 * 0.5 * (1 + math.cos(math.pi * min(1.0, s / steps)))))
+        opt,
+        lambda s: min(1.0, (s + 1) / warm)
+        * (0.01 + 0.99 * 0.5 * (1 + math.cos(math.pi * min(1.0, s / steps)))),
+    )
     scaler = torch.amp.GradScaler("cuda", enabled=cfg.amp and device == "cuda")
 
     ema = WeightAverage(model, cfg.ema) if cfg.ema else None
@@ -321,7 +377,9 @@ def train(cfg: V2Config, splits: dict, model: torch.nn.Module | None = None) -> 
             x = batch["image"].to(device, non_blocking=True)
             y = batch["mask"].to(device, non_blocking=True)
             opt.zero_grad(set_to_none=True)
-            with torch.autocast(device_type=device, dtype=torch.float16, enabled=scaler.is_enabled()):
+            with torch.autocast(
+                device_type=device, dtype=torch.float16, enabled=scaler.is_enabled()
+            ):
                 outs = _as_tuple(net(x))
             loss = total_loss(outs, y, cfg.dice_weight)
             scaler.scale(loss).backward()
@@ -330,10 +388,14 @@ def train(cfg: V2Config, splits: dict, model: torch.nn.Module | None = None) -> 
             before = scaler.get_scale()
             scaler.step(opt)
             scaler.update()
-            if scaler.get_scale() < before:  # numbers too large for half precision: this step changed nothing
+            if (
+                scaler.get_scale() < before
+            ):  # numbers too large for half precision: this step changed nothing
                 skipped, stuck = skipped + 1, stuck + 1
                 if stuck >= MAX_SKIPPED:
-                    raise RuntimeError(f"{stuck} training steps in a row were skipped: the model is not learning")
+                    raise RuntimeError(
+                        f"{stuck} training steps in a row were skipped: the model is not learning"
+                    )
             else:
                 stuck = 0
                 sched.step()
@@ -347,10 +409,18 @@ def train(cfg: V2Config, splits: dict, model: torch.nn.Module | None = None) -> 
             ema.swap(model)
         val, _ = evaluate(model, splits["val"], cfg.img_size, device, full_res=False)
         marked = healthy_marked(model, splits["healthy_val"][:200], cfg.img_size, device)
-        rec = {"epoch": epoch + 1, "train_loss": total / max(n, 1), "seconds_per_step": 60 * train_min / max(n, 1),
-               "skipped_steps": skipped, "minutes": (time.time() - t0) / 60, "val_mean_dice": val["mean_dice"], "val_mean_iou": val["mean_iou"],
-               "val_healthy_marked": float(np.mean(marked)) if marked else None,
-               "ram_gb_after_training": ram_train, "ram_gb_after_validation": ram_gb()}
+        rec = {
+            "epoch": epoch + 1,
+            "train_loss": total / max(n, 1),
+            "seconds_per_step": 60 * train_min / max(n, 1),
+            "skipped_steps": skipped,
+            "minutes": (time.time() - t0) / 60,
+            "val_mean_dice": val["mean_dice"],
+            "val_mean_iou": val["mean_iou"],
+            "val_healthy_marked": float(np.mean(marked)) if marked else None,
+            "ram_gb_after_training": ram_train,
+            "ram_gb_after_validation": ram_gb(),
+        }
         history.append(rec)
         print(json.dumps(rec))
         if val["mean_dice"] > best:
@@ -359,15 +429,30 @@ def train(cfg: V2Config, splits: dict, model: torch.nn.Module | None = None) -> 
             print(f"  new best val dice {best:.4f}")
         if ema:  # back to the training weights
             ema.swap(model)
-        tmp = out / "last.tmp"  # written next to last.pt and then swapped in, so a crash cannot leave half a file
-        torch.save({"model": _trainable_state(model), "opt": opt.state_dict(), "sched": sched.state_dict(),
-                    "scaler": scaler.state_dict(), "epoch": epoch + 1, "best": best, "history": history,
-                    "ema": {k: v.cpu() for k, v in ema.avg.items()} if ema else {},
-                    "ema_steps": ema.steps if ema else 0}, tmp)
+        tmp = (
+            out / "last.tmp"
+        )  # written next to last.pt and then swapped in, so a crash cannot leave half a file
+        torch.save(
+            {
+                "model": _trainable_state(model),
+                "opt": opt.state_dict(),
+                "sched": sched.state_dict(),
+                "scaler": scaler.state_dict(),
+                "epoch": epoch + 1,
+                "best": best,
+                "history": history,
+                "ema": {k: v.cpu() for k, v in ema.avg.items()} if ema else {},
+                "ema_steps": ema.steps if ema else 0,
+            },
+            tmp,
+        )
         os.replace(tmp, last)
         (out / "history.json").write_text(json.dumps(history, indent=2))
         if (time.time() - t_run) / 3600 > cfg.max_hours:
-            print(f"stopped after epoch {epoch + 1}: over {cfg.max_hours} hours (attach this output to continue)")
+            print(
+                f"stopped after epoch {epoch + 1}: over {cfg.max_hours} hours (attach this output "
+                "to continue)"
+            )
             break
         if cfg.part_epochs and epoch + 1 - start >= cfg.part_epochs:
             break
@@ -387,10 +472,21 @@ def _fresh(job: str, out_dir: str | Path, **kwargs) -> int:
     path = Path(out_dir) / f"{job}_job.pkl"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(pickle.dumps((job, kwargs)))
-    root = str(Path(__file__).resolve().parent.parent)
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, (root, os.environ.get("PYTHONPATH"))))}
-    cmd = [sys.executable, "-u", "-c", "import sys; from agricl.train_lesion_v2 import _run_job; _run_job(sys.argv[1])", str(path)]
-    with subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace") as p:
+    root = str(Path(__file__).resolve().parents[2])
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(filter(None, (root, os.environ.get("PYTHONPATH")))),
+    }
+    cmd = [
+        sys.executable,
+        "-u",
+        "-c",
+        "import sys; from agricl.training.train_lesion_v2 import _run_job; _run_job(sys.argv[1])",
+        str(path),
+    ]
+    with subprocess.Popen(
+        cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace"
+    ) as p:
         for line in p.stdout:
             print(line, end="", flush=True)
     path.unlink()
@@ -410,13 +506,18 @@ def train_in_parts(cfg: V2Config, splits: dict, part_epochs: int = 3) -> None:
         rc = _fresh("train", cfg.out_dir, cfg=replace(cfg, part_epochs=part_epochs), splits=splits)
         before, done = done, _epochs_done(cfg.out_dir)
         if done <= before:
-            raise RuntimeError(f"training stopped in epoch {before + 1} (exit code {rc}), see the messages above")
+            raise RuntimeError(
+                f"training stopped in epoch {before + 1} (exit code {rc}), see the messages above"
+            )
         if rc:
             print(f"this part ended early (exit code {rc}): continuing after epoch {done}")
 
 
-def score(cfg: V2Config, splits: dict, name: str, weights: str, size: int, copied: set[str] = frozenset()) -> None:
-    """Score one model plainly (name) and with mirrored copies + chosen cut-off (name_flips) into results.json."""
+def score(
+    cfg: V2Config, splits: dict, name: str, weights: str, size: int, copied: set[str] = frozenset()
+) -> None:
+    """Score one model plainly (name) and with mirrored copies + chosen cut-off (name_flips) into
+    results.json."""
     device = "cuda" if torch.cuda.is_available() else "cpu"
     model = load_model(cfg, weights)
     compare(cfg, splits, {name: (model, size)}, copied)
@@ -426,9 +527,20 @@ def score(cfg: V2Config, splits: dict, name: str, weights: str, size: int, copie
     print("memory in use, GB:", ram_gb())
 
 
-def score_fresh(cfg: V2Config, splits: dict, name: str, weights: str, size: int, copied: set[str] = frozenset()) -> dict:
+def score_fresh(
+    cfg: V2Config, splits: dict, name: str, weights: str, size: int, copied: set[str] = frozenset()
+) -> dict:
     """score() in its own process. Returns everything in results.json so far."""
-    rc = _fresh("score", cfg.out_dir, cfg=cfg, splits=splits, name=name, weights=str(weights), size=size, copied=set(copied))
+    rc = _fresh(
+        "score",
+        cfg.out_dir,
+        cfg=cfg,
+        splits=splits,
+        name=name,
+        weights=str(weights),
+        size=size,
+        copied=set(copied),
+    )
     if rc:
         raise RuntimeError(f"scoring {name} failed (exit code {rc}), see the messages above")
     return json.loads((Path(cfg.out_dir) / "results.json").read_text())
@@ -440,7 +552,8 @@ def dice_report(rows: list[dict]) -> dict:
 
     mean_dice: average over photos, lesion pixels only (the number in all our documents).
     pooled_dice: all photos' pixels together (each photo weighs the same).
-    with_background: average of lesion and background Dice, as in papers that average over classes."""
+    with_background: average of lesion and background Dice, as in papers that average over classes.
+    """
     if not rows:
         return {"images": 0}
     d = np.array([r["dice"] for r in rows])
@@ -452,15 +565,28 @@ def dice_report(rows: list[dict]) -> dict:
     for a, b in SIZE_GROUPS:
         m = (100 * t >= a) & (100 * t < b)
         if m.any():
-            groups[f"{a:g}-{min(b, 100):g}%"] = {"images": int(m.sum()), "mean_dice": float(d[m].mean())}
-    return {"images": len(rows), "mean_dice": float(d.mean()), "median_dice": float(np.median(d)),
-            "below_half": float((d < 0.5).mean()), "pooled_dice": float(2 * inter.sum() / max((t + p).sum(), 1e-9)),
-            "background_dice": float(bg.mean()), "with_background": float((bg.mean() + d.mean()) / 2),
-            "by_lesion_size": groups}
+            groups[f"{a:g}-{min(b, 100):g}%"] = {
+                "images": int(m.sum()),
+                "mean_dice": float(d[m].mean()),
+            }
+    return {
+        "images": len(rows),
+        "mean_dice": float(d.mean()),
+        "median_dice": float(np.median(d)),
+        "below_half": float((d < 0.5).mean()),
+        "pooled_dice": float(2 * inter.sum() / max((t + p).sum(), 1e-9)),
+        "background_dice": float(bg.mean()),
+        "with_background": float((bg.mean() + d.mean()) / 2),
+        "by_lesion_size": groups,
+    }
 
 
-def compare(cfg: V2Config, splits: dict, models: dict[str, tuple[torch.nn.Module, int]],
-            copied: set[str] = frozenset()) -> dict:
+def compare(
+    cfg: V2Config,
+    splits: dict,
+    models: dict[str, tuple[torch.nn.Module, int]],
+    copied: set[str] = frozenset(),
+) -> dict:
     """models: name -> (model, input size). Same photos, full resolution, for every model.
     copied: test photos that notebook 01 also had in training; "<split>_no_copies" leaves them out.
     Models already in results.json under another name are kept."""
@@ -475,12 +601,17 @@ def compare(cfg: V2Config, splits: dict, models: dict[str, tuple[torch.nn.Module
             _, rows = evaluate(model, splits[split], size, device, full_res=True)
             res[split] = dice_report(rows)
             if copied:
-                res[f"{split}_no_copies"] = dice_report([r for r in rows if r["image"] not in copied])
+                res[f"{split}_no_copies"] = dice_report(
+                    [r for r in rows if r["image"] not in copied]
+                )
             (out / f"{name}_{split}_rows.json").write_text(json.dumps(rows))
         marked = np.array(healthy_marked(model, splits["healthy_test"], size, device))
         if len(marked):
-            res["healthy_test"] = {"images": len(marked), "mean_marked_percent": float(marked.mean()),
-                                   "photos_over_5_percent": float((marked > 5).mean())}
+            res["healthy_test"] = {
+                "images": len(marked),
+                "mean_marked_percent": float(marked.mean()),
+                "photos_over_5_percent": float((marked > 5).mean()),
+            }
         results[name] = res
         print(name, json.dumps(res))
         model.to("cpu")

@@ -13,7 +13,11 @@ from torchvision.models import ResNet18_Weights, resnet18
 
 
 def _cbr(cin: int, cout: int, k: int) -> nn.Sequential:
-    return nn.Sequential(nn.Conv2d(cin, cout, k, padding=k // 2, bias=False), nn.BatchNorm2d(cout), nn.ReLU(inplace=True))
+    return nn.Sequential(
+        nn.Conv2d(cin, cout, k, padding=k // 2, bias=False),
+        nn.BatchNorm2d(cout),
+        nn.ReLU(inplace=True),
+    )
 
 
 class DecoderBlock(nn.Module):
@@ -25,7 +29,9 @@ class DecoderBlock(nn.Module):
         self.reduce = _cbr(cin, mid, 1)
         self.up = nn.Sequential(
             nn.ConvTranspose2d(mid, mid, 3, stride=2, padding=1, output_padding=1, bias=False),
-            nn.BatchNorm2d(mid), nn.ReLU(inplace=True))
+            nn.BatchNorm2d(mid),
+            nn.ReLU(inplace=True),
+        )
         self.expand = _cbr(mid, cout, 1)
 
     def forward(self, x):
@@ -37,12 +43,18 @@ class LinkNet18(nn.Module):
         super().__init__()
         r = resnet18(weights=ResNet18_Weights.IMAGENET1K_V1 if pretrained else None)
         self.stem = nn.Sequential(r.conv1, r.bn1, r.relu, r.maxpool)  # /4
-        self.enc1, self.enc2, self.enc3, self.enc4 = r.layer1, r.layer2, r.layer3, r.layer4  # 64,128,256,512
+        self.enc1, self.enc2, self.enc3, self.enc4 = (
+            r.layer1,
+            r.layer2,
+            r.layer3,
+            r.layer4,
+        )  # 64,128,256,512
         self.dec4, self.dec3 = DecoderBlock(512, 256), DecoderBlock(256, 128)
         self.dec2, self.dec1 = DecoderBlock(128, 64), DecoderBlock(64, 64)
         self.final = nn.Sequential(
             nn.ConvTranspose2d(64, 32, 3, stride=2, padding=1, output_padding=1, bias=False),
-            nn.BatchNorm2d(32), nn.ReLU(inplace=True),
+            nn.BatchNorm2d(32),
+            nn.ReLU(inplace=True),
             _cbr(32, 32, 3),
             nn.Conv2d(32, classes, 1),
         )
@@ -65,4 +77,6 @@ def count_parameters(model: nn.Module) -> int:
 
 if __name__ == "__main__":
     m = LinkNet18(pretrained=False)
-    print(f"{count_parameters(m) / 1e6:.2f} M parameters", tuple(m(torch.zeros(1, 3, 352, 352)).shape))
+    print(
+        f"{count_parameters(m) / 1e6:.2f} M parameters", tuple(m(torch.zeros(1, 3, 352, 352)).shape)
+    )

@@ -28,8 +28,13 @@ class LesionDataset(Dataset):
     nearest-neighbour resizing so they stay binary; the SAM2-UNet repo's
     bicubic resize of 'L' masks would blur PlantSeg's 1..115 index values."""
 
-    def __init__(self, records: list[Record], size: int = 352, train: bool = False,
-                 soft_dir: str | None = None) -> None:
+    def __init__(
+        self,
+        records: list[Record],
+        size: int = 352,
+        train: bool = False,
+        soft_dir: str | None = None,
+    ) -> None:
         """soft_dir: teacher probability maps for distillation, 8-bit PNGs at
         size x size in soft_dir/<split>/<mask file name> (see edge_train)."""
         self.records = list(records)

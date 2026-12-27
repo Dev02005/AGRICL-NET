@@ -20,8 +20,18 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-CONFIGS = {"t": "sam2_hiera_t.yaml", "s": "sam2_hiera_s.yaml", "b+": "sam2_hiera_b+.yaml", "l": "sam2_hiera_l.yaml"}
-CHECKPOINTS = {"t": "sam2_hiera_tiny.pt", "s": "sam2_hiera_small.pt", "b+": "sam2_hiera_base_plus.pt", "l": "sam2_hiera_large.pt"}
+CONFIGS = {
+    "t": "sam2_hiera_t.yaml",
+    "s": "sam2_hiera_s.yaml",
+    "b+": "sam2_hiera_b+.yaml",
+    "l": "sam2_hiera_l.yaml",
+}
+CHECKPOINTS = {
+    "t": "sam2_hiera_tiny.pt",
+    "s": "sam2_hiera_small.pt",
+    "b+": "sam2_hiera_base_plus.pt",
+    "l": "sam2_hiera_large.pt",
+}
 CHECKPOINT_URL = "https://dl.fbaipublicfiles.com/segment_anything_2/072824/"
 
 
@@ -36,7 +46,9 @@ def _import_repo(repo_dir: str | Path):
 
 
 class LesionSAM2UNet(nn.Module):
-    def __init__(self, repo_dir: str | Path, size: str = "l", checkpoint: str | None = None) -> None:
+    def __init__(
+        self, repo_dir: str | Path, size: str = "l", checkpoint: str | None = None
+    ) -> None:
         super().__init__()
         build_sam2, Adapter, RFB_modified, Up = _import_repo(repo_dir)
         sam = build_sam2(CONFIGS[size], checkpoint, device="cpu")

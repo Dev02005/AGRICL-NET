@@ -45,16 +45,20 @@ import torch
 import torch.nn.functional as F
 from PIL import Image
 
-from .calibration import macro_f1
-from .cl.core import forgetting, herding_select
-from .cl.model import IncrementalNet, kd_loss
-from .models.classifier import MOBILENET_V3, SWIN_T, build_classifier
-from .train_lesion_v2 import seed_all
+from ..diagnosis.calibration import macro_f1
+from ..cl.core import forgetting, herding_select
+from ..cl.model import IncrementalNet, kd_loss
+from ..models.classifier import MOBILENET_V3, SWIN_T, build_classifier
+from .common import seed_all
 from .train_pdsnets import normalize
 
 PAPER = {"accuracy": 97.0, "teacher_accuracy": 95.8, "size_mb": 3.7}
-NETS = {"mobilenetv2": "mobilenetv2_100.ra_in1k", "swin": SWIN_T, "large": MOBILENET_V3,
-        "small": "mobilenetv3_small_100.lamb_in1k"}
+NETS = {
+    "mobilenetv2": "mobilenetv2_100.ra_in1k",
+    "swin": SWIN_T,
+    "large": MOBILENET_V3,
+    "small": "mobilenetv3_small_100.lamb_in1k",
+}
 MODELS = ("mobilenetv2", "swin", "large", "small", "large_steps", "small_steps")
 PHASES = (4, 2, 2, 2)
 
@@ -88,16 +92,26 @@ def read_list(csv_path: str | Path, photo_root: str | Path) -> list[dict]:
     """Rows with file, cls and group. Checks that the leaf groups hold what they promise."""
     root = Path(photo_root)
     with open(csv_path, encoding="utf-8-sig", newline="") as f:
-        rows = [{"file": root / r["path"], "cls": r["cls"], "group": r["leaf_group"],
-                 "same": [(r["cls"], k, r[k]) for k in ("pv_leaf_id", "source_file", "md5_pixels") if r[k]]}
-                for r in csv.DictReader(f)]
+        rows = [
+            {
+                "file": root / r["path"],
+                "cls": r["cls"],
+                "group": r["leaf_group"],
+                "same": [
+                    (r["cls"], k, r[k]) for k in ("pv_leaf_id", "source_file", "md5_pixels") if r[k]
+                ],
+            }
+            for r in csv.DictReader(f)
+        ]
     groups = defaultdict(set)
     for r in rows:
         assert r["group"], f"no leaf group: {r['file']}"
         for key in r.pop("same"):
             groups[key].add(r["group"])
     split = [k for k, g in groups.items() if len(g) > 1]
-    assert not split, f"{len(split)} leaves or copies are in more than one group, for example {split[:3]}"
+    assert (
+        not split
+    ), f"{len(split)} leaves or copies are in more than one group, for example {split[:3]}"
     missing = [r["file"] for r in rows if not r["file"].is_file()]
     assert not missing, f"{len(missing)} listed photos are missing, for example {missing[:2]}"
     return rows
@@ -105,14 +119,25 @@ def read_list(csv_path: str | Path, photo_root: str | Path) -> list[dict]:
 
 def prepare(rows: list[dict], out: str | Path, size: int = 224, workers: int = 8) -> dict:
     """All photos in one .npz: photos (N, 3, size, size) uint8, labels, leaf groups, class names."""
-    load = lambda r: np.asarray(Image.open(r["file"]).convert("RGB").resize((size, size), Image.BICUBIC)).transpose(2, 0, 1)
+    load = lambda r: np.asarray(
+        Image.open(r["file"]).convert("RGB").resize((size, size), Image.BICUBIC)
+    ).transpose(2, 0, 1)
     with ThreadPoolExecutor(workers) as ex:
         x = np.stack(list(ex.map(load, rows)))
     classes = sorted({r["cls"] for r in rows})
     ids = {g: i for i, g in enumerate(sorted({r["group"] for r in rows}))}
-    np.savez(out, x=x, y=np.array([classes.index(r["cls"]) for r in rows]), group=np.array([ids[r["group"]] for r in rows]),
-             classes=np.array(classes))
-    return {"photos": len(rows), "classes": dict(Counter(r["cls"] for r in rows)), "leaf_groups": len(ids)}
+    np.savez(
+        out,
+        x=x,
+        y=np.array([classes.index(r["cls"]) for r in rows]),
+        group=np.array([ids[r["group"]] for r in rows]),
+        classes=np.array(classes),
+    )
+    return {
+        "photos": len(rows),
+        "classes": dict(Counter(r["cls"] for r in rows)),
+        "leaf_groups": len(ids),
+    }
 
 
 def ten_parts(y: np.ndarray, group: np.ndarray, seed: int = 0) -> np.ndarray:
@@ -142,20 +167,34 @@ def fold_indices(y: np.ndarray, group: np.ndarray, split: str, fold: int) -> tup
 
 # ------------------------------------------------------------------ training
 def augment(x: torch.Tensor) -> torch.Tensor:
-    """x in 0..1: flips, turns up to 30 degrees, zoom 0.8 to 1.3, brightness, contrast and colour."""
+    """x in 0..1: flips, turns up to 30 degrees, zoom 0.8 to 1.3, brightness, contrast and
+    colour."""
     n, d = len(x), x.device
     r = lambda lo, hi, *s: lo + (hi - lo) * torch.rand(n, *s, device=d)
     a, z = r(-30, 30) * math.pi / 180, 1 / r(0.8, 1.3)
     fx, fy = (torch.randint(0, 2, (2, n), device=d) * 2 - 1).float()
     row = lambda *v: torch.stack(v, 1)
-    theta = torch.stack([row(z * a.cos() * fx, -z * a.sin(), r(-0.1, 0.1)), row(z * a.sin() * fx * fy, z * a.cos() * fy, r(-0.1, 0.1))], 1)
-    x = F.grid_sample(x, F.affine_grid(theta, x.shape, align_corners=False), padding_mode="reflection", align_corners=False)
+    theta = torch.stack(
+        [
+            row(z * a.cos() * fx, -z * a.sin(), r(-0.1, 0.1)),
+            row(z * a.sin() * fx * fy, z * a.cos() * fy, r(-0.1, 0.1)),
+        ],
+        1,
+    )
+    x = F.grid_sample(
+        x,
+        F.affine_grid(theta, x.shape, align_corners=False),
+        padding_mode="reflection",
+        align_corners=False,
+    )
     x = x * r(0.75, 1.25, 1, 1, 1) * r(0.92, 1.08, 3, 1, 1)
     mean = x.mean((1, 2, 3), keepdim=True)
     return ((x - mean) * r(0.75, 1.25, 1, 1, 1) + mean).clamp(0, 1)
 
 
-def fit(model, x, y, epochs: int, lr: float, cfg: TomatoConfig, teacher=None, old=None, tag: str = "") -> None:
+def fit(
+    model, x, y, epochs: int, lr: float, cfg: TomatoConfig, teacher=None, old=None, tag: str = ""
+) -> None:
     """Train on the photos x (uint8, on the device) with labels y; the weights after the last epoch stay.
     teacher: a big model for the same classes. old: the model before new classes were added."""
     device = x.device.type
@@ -165,15 +204,23 @@ def fit(model, x, y, epochs: int, lr: float, cfg: TomatoConfig, teacher=None, ol
     steps = epochs * per_epoch
     warm = max(1, min(per_epoch, steps // 10))
     sched = torch.optim.lr_scheduler.LambdaLR(
-        opt, lambda s: (s + 1) / warm if s < warm else 0.5 * (1 + math.cos(math.pi * (s - warm) / max(1, steps - warm))))
+        opt,
+        lambda s: (
+            (s + 1) / warm
+            if s < warm
+            else 0.5 * (1 + math.cos(math.pi * (s - warm) / max(1, steps - warm)))
+        ),
+    )
     scaler = torch.amp.GradScaler("cuda", enabled=device == "cuda")
-    weight = (1 / torch.bincount(y).clamp(min=1).float().sqrt())[y]  # classes with few photos are drawn more often
+    weight = (1 / torch.bincount(y).clamp(min=1).float().sqrt())[
+        y
+    ]  # classes with few photos are drawn more often
     share = old.n_classes / model.n_classes if old is not None else 0.0
     t0 = time.time()
     for epoch in range(epochs):
         order, total = torch.multinomial(weight, len(x), replacement=old is not None), 0.0
         for i in range(per_epoch):
-            idx = order[i * cfg.batch_size:(i + 1) * cfg.batch_size]
+            idx = order[i * cfg.batch_size : (i + 1) * cfg.batch_size]
             bx, by = normalize(augment(x[idx].float() / 255)), y[idx]
             opt.zero_grad(set_to_none=True)
             with torch.autocast(device, dtype=torch.float16, enabled=device == "cuda"):
@@ -182,7 +229,9 @@ def fit(model, x, y, epochs: int, lr: float, cfg: TomatoConfig, teacher=None, ol
                     guide = (teacher or old)(bx).float() if teacher or old else None
             loss = F.cross_entropy(out, by, label_smoothing=0.1)
             if teacher is not None:
-                loss = (1 - cfg.kd_alpha) * loss + cfg.kd_alpha * kd_loss(out, guide, cfg.kd_temperature)
+                loss = (1 - cfg.kd_alpha) * loss + cfg.kd_alpha * kd_loss(
+                    out, guide, cfg.kd_temperature
+                )
             elif old is not None:
                 loss = (1 - share) * loss + share * kd_loss(out, guide, 2.0)
             scaler.scale(loss).backward()
@@ -192,8 +241,11 @@ def fit(model, x, y, epochs: int, lr: float, cfg: TomatoConfig, teacher=None, ol
             scaler.update()
             sched.step()
             total += loss.item()
-    print(f"{cfg.name} {tag}: {epochs} epochs on {len(x)} photos, last loss {total / per_epoch:.3f}, "
-          f"{(time.time() - t0) / epochs:.1f} s per epoch", flush=True)
+    print(
+        f"{cfg.name} {tag}: {epochs} epochs on {len(x)} photos, last loss {total / per_epoch:.3f}, "
+        f"{(time.time() - t0) / epochs:.1f} s per epoch",
+        flush=True,
+    )
 
 
 @torch.no_grad()
@@ -201,7 +253,7 @@ def predict(model, x: torch.Tensor, features: bool = False, batch: int = 256) ->
     model.eval()
     out = []
     for i in range(0, len(x), batch):
-        bx = normalize(x[i:i + batch].float() / 255)
+        bx = normalize(x[i : i + batch].float() / 255)
         with torch.autocast(x.device.type, dtype=torch.float16, enabled=x.device.type == "cuda"):
             out.append((model.features(bx) if features else model(bx)).float().cpu())
     return torch.cat(out).numpy()
@@ -222,12 +274,21 @@ def to_16bit(model) -> float:
 def score(model, x: torch.Tensor, y: np.ndarray, classes: int) -> dict:
     pred = predict(model, x).argmax(1)
     cm = np.bincount(classes * y + pred, minlength=classes**2).reshape(classes, classes)
-    return {"accuracy": float((pred == y).mean()), "macro_f1": float(macro_f1(pred, y, classes)), "confusion": cm.tolist()}
+    return {
+        "accuracy": float((pred == y).mean()),
+        "macro_f1": float(macro_f1(pred, y, classes)),
+        "confusion": cm.tolist(),
+    }
 
 
-def learn_in_steps(net: str, x, y, tx, ty: np.ndarray, cfg: TomatoConfig, make=IncrementalNet) -> dict:
-    """The classes arrive in four phases. After a phase only cfg.memory_per_class photos of each class are kept."""
-    order = np.random.default_rng(cfg.fold).permutation(sum(PHASES))  # which classes come first differs per fold
+def learn_in_steps(
+    net: str, x, y, tx, ty: np.ndarray, cfg: TomatoConfig, make=IncrementalNet
+) -> dict:
+    """The classes arrive in four phases. After a phase only cfg.memory_per_class photos of each
+    class are kept."""
+    order = np.random.default_rng(cfg.fold).permutation(
+        sum(PHASES)
+    )  # which classes come first differs per fold
     new_id = torch.as_tensor(np.argsort(order), device=x.device)
     y, ty = new_id[y], new_id.cpu().numpy()[ty]
     ends = np.cumsum(PHASES)
@@ -241,13 +302,26 @@ def learn_in_steps(net: str, x, y, tx, ty: np.ndarray, cfg: TomatoConfig, make=I
         if t:
             old = copy.deepcopy(model).eval().requires_grad_(False)
             model.expand(PHASES[t])
-        fit(model, x[idx], y[idx], cfg.step_epochs if t else cfg.epochs, cfg.lr / 2 if t else cfg.lr, cfg,
-            old=old, tag=f"{net}_steps phase {t}")
+        fit(
+            model,
+            x[idx],
+            y[idx],
+            cfg.step_epochs if t else cfg.epochs,
+            cfg.lr / 2 if t else cfg.lr,
+            cfg,
+            old=old,
+            tag=f"{net}_steps phase {t}",
+        )
         if t:
             model.weight_align(int(start))
         for c in range(start, end):
             mine = torch.nonzero(y == c)[:, 0].tolist()
-            memory += [mine[i] for i in herding_select(predict(model, x[mine], features=True), cfg.memory_per_class)]
+            memory += [
+                mine[i]
+                for i in herding_select(
+                    predict(model, x[mine], features=True), cfg.memory_per_class
+                )
+            ]
         if t == len(PHASES) - 1:
             size = to_16bit(model)
         m = ty < end
@@ -259,8 +333,12 @@ def learn_in_steps(net: str, x, y, tx, ty: np.ndarray, cfg: TomatoConfig, make=I
     res = score(model, tx, ty, len(order))
     back = np.argsort(order)  # confusion table in the usual class order
     res["confusion"] = np.array(res["confusion"])[back][:, back].tolist()
-    return res | {"after_each_phase": after, "forgetting": forgetting(acc), "size_mb": size,
-                  "values": sum(p.numel() for p in model.parameters())}
+    return res | {
+        "after_each_phase": after,
+        "forgetting": forgetting(acc),
+        "size_mb": size,
+        "values": sum(p.numel() for p in model.parameters()),
+    }
 
 
 def run(cfg: TomatoConfig, build=build_classifier, make=IncrementalNet) -> dict:
@@ -277,8 +355,14 @@ def run(cfg: TomatoConfig, build=build_classifier, make=IncrementalNet) -> dict:
     photos = d["x"]
     x, tx = (torch.from_numpy(photos[i]).to(device) for i in (train, scored))
     ty, yy = y[scored], torch.from_numpy(y[train]).to(device)
-    res = {"config": asdict(cfg), "classes": classes, "train_photos": len(train), "scored_photos": len(scored),
-           "leaf_also_in_training": float(np.isin(group[scored], group[train]).mean()), "models": {}}
+    res = {
+        "config": asdict(cfg),
+        "classes": classes,
+        "train_photos": len(train),
+        "scored_photos": len(scored),
+        "leaf_also_in_training": float(np.isin(group[scored], group[train]).mean()),
+        "models": {},
+    }
     teacher = None
     for name in cfg.models:
         seed_all(cfg.fold)
@@ -289,20 +373,44 @@ def run(cfg: TomatoConfig, build=build_classifier, make=IncrementalNet) -> dict:
             swin = name == "swin"
             model = build(len(classes), NETS[name]).to(device)
             guide = teacher if name in ("large", "small") else None
-            assert guide is not None or name in ("swin", "mobilenetv2"), "put swin before the models it teaches"
-            fit(model, x, yy, cfg.swin_epochs if swin else cfg.epochs, cfg.swin_lr if swin else cfg.lr, cfg, guide, tag=name)
+            assert guide is not None or name in (
+                "swin",
+                "mobilenetv2",
+            ), "put swin before the models it teaches"
+            fit(
+                model,
+                x,
+                yy,
+                cfg.swin_epochs if swin else cfg.epochs,
+                cfg.swin_lr if swin else cfg.lr,
+                cfg,
+                guide,
+                tag=name,
+            )
             size = to_16bit(model)
-            r = score(model, tx, ty, len(classes)) | {"size_mb": size, "values": sum(p.numel() for p in model.parameters())}
+            r = score(model, tx, ty, len(classes)) | {
+                "size_mb": size,
+                "values": sum(p.numel() for p in model.parameters()),
+            }
             if swin:
                 teacher = model.eval().requires_grad_(False)
             elif cfg.fold == 0 and guide is not None:
-                torch.save({k: v.half() if v.is_floating_point() else v for k, v in model.state_dict().items()},
-                           out / f"{cfg.name}_{name}.pt")
+                torch.save(
+                    {
+                        k: v.half() if v.is_floating_point() else v
+                        for k, v in model.state_dict().items()
+                    },
+                    out / f"{cfg.name}_{name}.pt",
+                )
         r["minutes"] = (time.time() - t0) / 60
         res["models"][name] = r
-        print(f"{cfg.name} {name}: accuracy {100 * r['accuracy']:.2f} | macro F1 {100 * r['macro_f1']:.2f} | "
-              f"{r['size_mb']:.2f} MB | {r['minutes']:.1f} min" + (f" | forgetting {r['forgetting']:.3f}" if "forgetting" in r else ""),
-              flush=True)
+        print(
+            f"{cfg.name} {name}: accuracy {100 * r['accuracy']:.2f} | macro F1 "
+            f"{100 * r['macro_f1']:.2f} | "
+            f"{r['size_mb']:.2f} MB | {r['minutes']:.1f} min"
+            + (f" | forgetting {r['forgetting']:.3f}" if "forgetting" in r else ""),
+            flush=True,
+        )
     tmp = out / f"{cfg.name}.tmp"
     tmp.write_text(json.dumps(res, indent=1))
     os.replace(tmp, out / f"{cfg.name}.json")
@@ -311,7 +419,8 @@ def run(cfg: TomatoConfig, build=build_classifier, make=IncrementalNet) -> dict:
 
 # ------------------------------------------------------------------ report
 def table(out_dir: str | Path, dev: bool = False) -> dict:
-    """split -> model -> mean over the folds, lowest and highest fold. Accuracy and F1 in percent."""
+    """split -> model -> mean over the folds, lowest and highest fold. Accuracy and F1 in
+    percent."""
     runs = defaultdict(lambda: defaultdict(list))
     shared = defaultdict(list)
     for f in sorted(Path(out_dir).glob("*.json")):
@@ -326,25 +435,47 @@ def table(out_dir: str | Path, dev: bool = False) -> dict:
         for m, rs in models.items():
             a = [100 * r["accuracy"] for r in rs]
             cm = np.sum([r["confusion"] for r in rs], axis=0)
-            e = {"folds": len(rs), "accuracy": float(np.mean(a)), "min": min(a), "max": max(a),
-                 "macro_f1": float(100 * np.mean([r["macro_f1"] for r in rs])), "size_mb": rs[0]["size_mb"],
-                 "values": rs[0]["values"], "by_class": dict(zip(rs[0]["classes"], (100 * np.diag(cm) / cm.sum(1)).tolist()))}
+            e = {
+                "folds": len(rs),
+                "accuracy": float(np.mean(a)),
+                "min": min(a),
+                "max": max(a),
+                "macro_f1": float(100 * np.mean([r["macro_f1"] for r in rs])),
+                "size_mb": rs[0]["size_mb"],
+                "values": rs[0]["values"],
+                "by_class": dict(zip(rs[0]["classes"], (100 * np.diag(cm) / cm.sum(1)).tolist())),
+            }
             if "forgetting" in rs[0]:
                 e["forgetting"] = float(np.mean([r["forgetting"] for r in rs]))
-                e["after_each_phase"] = (100 * np.mean([r["after_each_phase"] for r in rs], axis=0)).tolist()
+                e["after_each_phase"] = (
+                    100 * np.mean([r["after_each_phase"] for r in rs], axis=0)
+                ).tolist()
             out[split]["models"][m] = e
     return out
 
 
 def print_table(res: dict) -> None:
-    print(f"paper: PlantKD-CLNet {PAPER['accuracy']}% with {PAPER['size_mb']} MB, its MobileNetV2 teacher {PAPER['teacher_accuracy']}%")
+    print(
+        f"paper: PlantKD-CLNet {PAPER['accuracy']}% with {PAPER['size_mb']} MB, its MobileNetV2 "
+        f"teacher {PAPER['teacher_accuracy']}%"
+    )
     for split, s in res.items():
-        print(f"\n{split} folds ({100 * s['leaf_also_in_training']:.0f}% of the scored photos show a leaf that is also in training)")
+        print(
+            f"\n{split} folds ({100 * s['leaf_also_in_training']:.0f}% of the scored photos show a "
+            "leaf that is also in training)"
+        )
         for m, e in s["models"].items():
-            print(f"  {m:12s} accuracy {e['accuracy']:6.2f} ({e['min']:.2f} to {e['max']:.2f}, {e['folds']} folds) | macro F1 "
-                  f"{e['macro_f1']:.2f} | {e['size_mb']:.2f} MB, {e['values'] / 1e6:.2f} M values" +
-                  (f" | forgetting {e['forgetting']:.3f} | after each phase " + ", ".join(f"{v:.1f}" for v in e["after_each_phase"])
-                   if "forgetting" in e else ""))
+            print(
+                f"  {m:12s} accuracy {e['accuracy']:6.2f} ({e['min']:.2f} to {e['max']:.2f}, "
+                f"{e['folds']} folds) | macro F1 "
+                f"{e['macro_f1']:.2f} | {e['size_mb']:.2f} MB, {e['values'] / 1e6:.2f} M values"
+                + (
+                    f" | forgetting {e['forgetting']:.3f} | after each phase "
+                    + ", ".join(f"{v:.1f}" for v in e["after_each_phase"])
+                    if "forgetting" in e
+                    else ""
+                )
+            )
 
 
 if __name__ == "__main__":

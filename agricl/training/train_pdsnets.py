@@ -33,15 +33,19 @@ import torch
 import torch.nn.functional as F
 from PIL import Image
 
-from .data.lesion_dataset import MEAN, STD
-from .data.pdsnets import load_image, load_label, load_records
-from .train_lesion_v2 import V2Config, WeightAverage, load_model, seed_all
+from ..data.lesion_dataset import MEAN, STD
+from ..data.pdsnets import load_image, load_label, load_records
+from .common import seed_all
+from .train_lesion_v2 import V2Config, WeightAverage, load_model
 
 CLASSES = ("background", "healthy", "spots")
 PAPER = {  # Table 2, F1 in percent: background, healthy leaf, spots
-    "U-Net (paper)": (98.24, 91.56, 89.14), "DeepLabV3+ (paper)": (98.66, 93.05, 87.15),
-    "LinkNet (paper)": (98.80, 93.05, 86.19), "PDSNet x1.0 (paper)": (98.55, 93.30, 86.38),
-    "PDSNet x0.75 (paper)": (98.46, 92.74, 85.37), "PDSNet x0.5 (paper)": (98.49, 92.52, 84.87),
+    "U-Net (paper)": (98.24, 91.56, 89.14),
+    "DeepLabV3+ (paper)": (98.66, 93.05, 87.15),
+    "LinkNet (paper)": (98.80, 93.05, 86.19),
+    "PDSNet x1.0 (paper)": (98.55, 93.30, 86.38),
+    "PDSNet x0.75 (paper)": (98.46, 92.74, 85.37),
+    "PDSNet x0.5 (paper)": (98.49, 92.52, 84.87),
 }
 
 
@@ -67,7 +71,9 @@ class PdsConfig:
 
     @property
     def name(self) -> str:
-        return f"{self.model}_{self.disease.replace(' ', '_')}_{self.seed}" + ("_dev" if self.dev else "")
+        return f"{self.model}_{self.disease.replace(' ', '_')}_{self.seed}" + (
+            "_dev" if self.dev else ""
+        )
 
 
 OURS = {"epochs": 100, "batch_size": 4, "lr": 5e-4, "weight_decay": 5e-4}
@@ -75,7 +81,8 @@ OURS = {"epochs": 100, "batch_size": 4, "lr": 5e-4, "weight_decay": 5e-4}
 
 # ------------------------------------------------------------------ data
 def split_records(records: list, seed: int, dev: bool = False) -> tuple[list, list]:
-    """60% / 40% of one disease. dev: the training part again split 75% / 25%, the test photos stay unused."""
+    """60% / 40% of one disease. dev: the training part again split 75% / 25%, the test photos
+    stay unused."""
     recs = sorted(records, key=lambda r: r.image.name)
     random.Random(seed).shuffle(recs)
     n = round(0.6 * len(recs))
@@ -100,7 +107,9 @@ def load_photos(records: list, size: int) -> tuple[torch.Tensor, torch.Tensor]:
     return torch.stack(xs), torch.stack(ys)
 
 
-def augment(x: torch.Tensor, y: torch.Tensor, strong: bool = False) -> tuple[torch.Tensor, torch.Tensor]:
+def augment(
+    x: torch.Tensor, y: torch.Tensor, strong: bool = False
+) -> tuple[torch.Tensor, torch.Tensor]:
     """The paper's flips and turns up to 25 degrees (uncovered corners: black, background).
     strong: also zoom 0.8 to 1.5 and small changes in brightness and contrast."""
     n, dev = len(x), x.device
@@ -115,7 +124,7 @@ def augment(x: torch.Tensor, y: torch.Tensor, strong: bool = False) -> tuple[tor
     x = F.grid_sample(x, grid, mode="bilinear", align_corners=False)
     y = F.grid_sample(y[:, None].float(), grid, mode="nearest", align_corners=False)[:, 0].long()
     if strong:
-        b, c = (0.85 + 0.3 * torch.rand(2, n, 1, 1, 1, device=dev))
+        b, c = 0.85 + 0.3 * torch.rand(2, n, 1, 1, 1, device=dev)
         x = ((x * b - 0.5) * c + 0.5).clamp(0, 1)
     return x, y
 
@@ -136,7 +145,9 @@ def soft_dice_loss(logits: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
 
 def confusion(pred: np.ndarray, true: np.ndarray, classes: int = 3) -> np.ndarray:
     """Pixel counts, rows = true class, columns = predicted class."""
-    return np.bincount(classes * true.ravel().astype(int) + pred.ravel(), minlength=classes**2).reshape(classes, classes)
+    return np.bincount(
+        classes * true.ravel().astype(int) + pred.ravel(), minlength=classes**2
+    ).reshape(classes, classes)
 
 
 def f1_iou(cm: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -151,19 +162,28 @@ def summarize(cms: list[np.ndarray]) -> dict:
     per_photo = [f1_iou(c)[0][2] for c in cms if c[2].sum()]
     sev = lambda c, ax: 100 * c.sum(ax)[2] / max(c.sum(ax)[1] + c.sum(ax)[2], 1)
     true, pred = (np.array([sev(c, ax) for c in cms]) for ax in (1, 0))
-    return {"photos": len(cms), "f1": dict(zip(CLASSES, f1.tolist())), "iou": dict(zip(CLASSES, iou.tolist())),
-            "f1_mean": float(f1.mean()), "spots_f1_per_photo": float(np.mean(per_photo)),
-            "severity_rmse": float(np.sqrt(((pred - true) ** 2).mean())),
-            "severity_r2": float(1 - ((pred - true) ** 2).sum() / max(((true - true.mean()) ** 2).sum(), 1e-9))}
+    return {
+        "photos": len(cms),
+        "f1": dict(zip(CLASSES, f1.tolist())),
+        "iou": dict(zip(CLASSES, iou.tolist())),
+        "f1_mean": float(f1.mean()),
+        "spots_f1_per_photo": float(np.mean(per_photo)),
+        "severity_rmse": float(np.sqrt(((pred - true) ** 2).mean())),
+        "severity_r2": float(
+            1 - ((pred - true) ** 2).sum() / max(((true - true.mean()) ** 2).sum(), 1e-9)
+        ),
+    }
 
 
 # ------------------------------------------------------------------ one training
 def build(cfg: PdsConfig) -> torch.nn.Module:
     if cfg.model == "ours":
-        from .models.leaf_spot_net import LeafSpotNet
+        from ..models.leaf_spot_net import LeafSpotNet
+
         base = V2Config(cfg.data_root, cfg.out_dir, cfg.repo_dir, cfg.size, cfg.checkpoint)
         return LeafSpotNet(load_model(base, cfg.warm_start or None))
-    from .models.linknet import LinkNet18
+    from ..models.linknet import LinkNet18
+
     return LinkNet18(pretrained={"linknet": False, "linknet_pre": True}[cfg.model], classes=3)
 
 
@@ -207,7 +227,9 @@ def run(cfg: PdsConfig, model: torch.nn.Module | None = None) -> dict:
     steps = cfg.epochs * per_epoch
     if ours:  # short warm-up, then cosine
         warm = max(1, min(50, steps // 10))
-        factor = lambda s: min(1.0, (s + 1) / warm) * (0.01 + 0.495 * (1 + np.cos(np.pi * min(1.0, s / steps))))
+        factor = lambda s: min(1.0, (s + 1) / warm) * (
+            0.01 + 0.495 * (1 + np.cos(np.pi * min(1.0, s / steps)))
+        )
     else:  # the paper: lower after every epoch
         factor = lambda s: (1 - min(s // per_epoch, cfg.epochs - 1) / cfg.epochs) ** 0.9
     sched = torch.optim.lr_scheduler.LambdaLR(opt, factor)
@@ -220,14 +242,16 @@ def run(cfg: PdsConfig, model: torch.nn.Module | None = None) -> dict:
         model.train()
         order, total = torch.randperm(len(x), device=device), 0.0
         for i in range(per_epoch):
-            idx = order[i * cfg.batch_size:(i + 1) * cfg.batch_size]
+            idx = order[i * cfg.batch_size : (i + 1) * cfg.batch_size]
             bx, by = augment(x[idx].float() / 255, y[idx], strong=ours)
             opt.zero_grad(set_to_none=True)
             with torch.autocast(device, dtype=torch.float16, enabled=device == "cuda"):
                 outs = _outputs(model(normalize(bx)))
             if ours:
-                loss = sum(w * (F.cross_entropy(o.float(), by) + soft_dice_loss(o.float(), by))
-                           for w, o in zip((1.0, 0.5, 0.5), outs))
+                loss = sum(
+                    w * (F.cross_entropy(o.float(), by) + soft_dice_loss(o.float(), by))
+                    for w, o in zip((1.0, 0.5, 0.5), outs)
+                )
             else:
                 loss = F.cross_entropy(outs[0].float(), by, weight=weights)
             scaler.scale(loss).backward()
@@ -246,17 +270,26 @@ def run(cfg: PdsConfig, model: torch.nn.Module | None = None) -> dict:
             total += loss.item()
         losses.append(total / per_epoch)
         if epoch == 0 or (epoch + 1) % max(1, cfg.epochs // 5) == 0:
-            print(f"{cfg.name}: epoch {epoch + 1}/{cfg.epochs} loss {losses[-1]:.4f} "
-                  f"({(time.time() - t0) / (epoch + 1):.1f} s per epoch)", flush=True)
+            print(
+                f"{cfg.name}: epoch {epoch + 1}/{cfg.epochs} loss {losses[-1]:.4f} "
+                f"({(time.time() - t0) / (epoch + 1):.1f} s per epoch)",
+                flush=True,
+            )
     minutes = (time.time() - t0) / 60
     if ema:
         ema.swap(model)
 
     tx, ty = load_photos(test, cfg.img_size)
     ty = ty.numpy()
-    res = {"config": asdict(cfg), "train_photos": len(train), "minutes": minutes, "skipped_steps": skipped,
-           "loss": losses, "test_names": [r.image.name for r in test],
-           "peak_gpu_gb": torch.cuda.max_memory_allocated() / 2**30 if device == "cuda" else 0.0}
+    res = {
+        "config": asdict(cfg),
+        "train_photos": len(train),
+        "minutes": minutes,
+        "skipped_steps": skipped,
+        "loss": losses,
+        "test_names": [r.image.name for r in test],
+        "peak_gpu_gb": torch.cuda.max_memory_allocated() / 2**30 if device == "cuda" else 0.0,
+    }
     for key, flips in (("plain", ((),)), ("mirrored", ((), (3,), (2,), (2, 3)))):
         pred = predict(model, tx, device, flips)
         res[key] = summarize([confusion(p, t) for p, t in zip(pred, ty)])
@@ -265,27 +298,34 @@ def run(cfg: PdsConfig, model: torch.nn.Module | None = None) -> dict:
                 Image.fromarray(p * 127).save(out / f"{cfg.name}_{r.image.stem}.png")
     if ours or cfg.seed == 0:
         keep = {n for n, p in model.named_parameters() if not p.requires_grad}
-        torch.save({k: v for k, v in model.state_dict().items() if k not in keep}, out / f"{cfg.name}.pt")
+        torch.save(
+            {k: v for k, v in model.state_dict().items() if k not in keep}, out / f"{cfg.name}.pt"
+        )
     tmp = out / f"{cfg.name}.tmp"
     tmp.write_text(json.dumps(res, indent=1))
     os.replace(tmp, out / f"{cfg.name}.json")
     p, m = res["plain"], res["mirrored"]
-    print(f"{cfg.name}: done in {minutes:.1f} min | spots F1 {100 * p['f1']['spots']:.2f} (mirrored "
-          f"{100 * m['f1']['spots']:.2f}) | mean of 3 classes {100 * p['f1_mean']:.2f} | skipped {skipped} | "
-          f"GPU {res['peak_gpu_gb']:.1f} GB", flush=True)
+    print(
+        f"{cfg.name}: done in {minutes:.1f} min | spots F1 {100 * p['f1']['spots']:.2f} (mirrored "
+        f"{100 * m['f1']['spots']:.2f}) | mean of 3 classes {100 * p['f1_mean']:.2f} | skipped "
+        f"{skipped} | "
+        f"GPU {res['peak_gpu_gb']:.1f} GB",
+        flush=True,
+    )
     return res
 
 
 # ------------------------------------------------------------------ all trainings, one per GPU at a time
-def run_all(cfgs: list, gpus: int, module: str = "agricl.train_pdsnets") -> list[str]:
-    """Each training in its own process. Finished ones (<name>.json exists) are skipped. Returns failed names."""
+def run_all(cfgs: list, gpus: int, module: str = "agricl.training.train_pdsnets") -> list[str]:
+    """Each training in its own process. Finished ones (<name>.json exists) are skipped. Returns
+    failed names."""
     jobs: queue.Queue = queue.Queue()
     for c in cfgs:
         if (Path(c.out_dir) / f"{c.name}.json").exists():
             print(c.name, "already done")
         else:
             jobs.put(c)
-    root, failed = str(Path(__file__).resolve().parent.parent), []
+    root, failed = str(Path(__file__).resolve().parents[2]), []
 
     def worker(gpu: int) -> None:
         while True:
@@ -293,10 +333,19 @@ def run_all(cfgs: list, gpus: int, module: str = "agricl.train_pdsnets") -> list
                 c = jobs.get_nowait()
             except queue.Empty:
                 return
-            env = {**os.environ, "CUDA_VISIBLE_DEVICES": str(gpu) if gpus else "",
-                   "PYTHONPATH": os.pathsep.join(filter(None, (root, os.environ.get("PYTHONPATH"))))}
-            with subprocess.Popen([sys.executable, "-u", "-m", module, json.dumps(asdict(c))], env=env,
-                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace") as p:
+            env = {
+                **os.environ,
+                "CUDA_VISIBLE_DEVICES": str(gpu) if gpus else "",
+                "PYTHONPATH": os.pathsep.join(filter(None, (root, os.environ.get("PYTHONPATH")))),
+            }
+            with subprocess.Popen(
+                [sys.executable, "-u", "-m", module, json.dumps(asdict(c))],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+            ) as p:
                 for line in p.stdout:
                     print(line, end="", flush=True)
             if p.returncode:
@@ -313,27 +362,43 @@ def run_all(cfgs: list, gpus: int, module: str = "agricl.train_pdsnets") -> list
 
 # ------------------------------------------------------------------ report
 def table(out_dir: str | Path, dev: bool = False) -> dict:
-    """model -> scores: mean over the diseases for each draw, then mean and spread over the draws. In percent."""
+    """model -> scores: mean over the diseases for each draw, then mean and spread over the
+    draws. In percent."""
     runs: dict = {}
     for f in sorted(Path(out_dir).glob("*.json")):
         r = json.loads(f.read_text())
         if "config" in r and r["config"]["dev"] == dev:
-            runs.setdefault(r["config"]["model"], {}).setdefault(r["config"]["seed"], {})[r["config"]["disease"]] = r
+            runs.setdefault(r["config"]["model"], {}).setdefault(r["config"]["seed"], {})[
+                r["config"]["disease"]
+            ] = r
     out = {}
     for model, seeds in runs.items():
         most = max(len(d) for d in seeds.values())
-        full = {s: d for s, d in seeds.items() if len(d) == most}  # a draw with a missing disease cannot be averaged
+        full = {
+            s: d for s, d in seeds.items() if len(d) == most
+        }  # a draw with a missing disease cannot be averaged
         res = {"draws": sorted(full), "diseases": most}
         for key in ("plain", "mirrored"):
             pick = {c: (lambda r, c=c: r[key]["f1"][c]) for c in CLASSES}
-            pick |= {"mean_of_3": lambda r: r[key]["f1_mean"], "spots_per_photo": lambda r: r[key]["spots_f1_per_photo"]}
+            pick |= {
+                "mean_of_3": lambda r: r[key]["f1_mean"],
+                "spots_per_photo": lambda r: r[key]["spots_f1_per_photo"],
+            }
             res[key] = {}
             for c, get in pick.items():
                 v = [100 * np.mean([get(r) for r in d.values()]) for d in full.values()]
-                res[key][c] = {"mean": float(np.mean(v)), "min": float(min(v)), "max": float(max(v))}
-            res[key]["severity_r2"] = float(np.mean([r[key]["severity_r2"] for d in full.values() for r in d.values()]))
+                res[key][c] = {
+                    "mean": float(np.mean(v)),
+                    "min": float(min(v)),
+                    "max": float(max(v)),
+                }
+            res[key]["severity_r2"] = float(
+                np.mean([r[key]["severity_r2"] for d in full.values() for r in d.values()])
+            )
             res[key]["spots_by_disease"] = {
-                n: float(100 * np.mean([d[n][key]["f1"]["spots"] for d in full.values()])) for n in next(iter(full.values()))}
+                n: float(100 * np.mean([d[n][key]["f1"]["spots"] for d in full.values()]))
+                for n in next(iter(full.values()))
+            }
         out[model] = res
     return out
 
@@ -345,10 +410,16 @@ def print_table(res: dict) -> None:
     for model, r in res.items():
         for key in ("plain", "mirrored"):
             v = r[key]
-            print(f"{model + ('' if key == 'plain' else ' + mirrored'):24s} {v['background']['mean']:10.2f} "
-                  f"{v['healthy']['mean']:8.2f} {v['spots']['mean']:7.2f} {v['mean_of_3']['mean']:10.2f}   spots over the "
-                  f"draws {v['spots']['min']:.2f} to {v['spots']['max']:.2f} | per photo {v['spots_per_photo']['mean']:.2f} | "
-                  f"severity R2 {v['severity_r2']:.3f} | " + ", ".join(f"{d} {s:.2f}" for d, s in v["spots_by_disease"].items()))
+            print(
+                f"{model + ('' if key == 'plain' else ' + mirrored'):24s} "
+                f"{v['background']['mean']:10.2f} "
+                f"{v['healthy']['mean']:8.2f} {v['spots']['mean']:7.2f} "
+                f"{v['mean_of_3']['mean']:10.2f}   spots over the "
+                f"draws {v['spots']['min']:.2f} to {v['spots']['max']:.2f} | per photo "
+                f"{v['spots_per_photo']['mean']:.2f} | "
+                f"severity R2 {v['severity_r2']:.3f} | "
+                + ", ".join(f"{d} {s:.2f}" for d, s in v["spots_by_disease"].items())
+            )
 
 
 if __name__ == "__main__":

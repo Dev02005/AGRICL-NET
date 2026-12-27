@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from agricl.severity import (
+from agricl.diagnosis.severity import (
     compute_severity,
     lesion_boxes,
     severity_from_pdsnets_label,

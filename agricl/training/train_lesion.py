@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import csv
 import json
-import random
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -22,10 +21,11 @@ import torch.nn.functional as F
 from PIL import Image
 from torch.utils.data import DataLoader
 
-from .data.lesion_dataset import LesionDataset, preprocess
-from .data.plantseg import load_image, load_lesion_mask, load_records, split_seen_unseen
-from .metrics import SegMeter
-from .models.sam2unet import LesionSAM2UNet, structure_loss
+from ..data.lesion_dataset import LesionDataset, preprocess
+from ..data.plantseg import load_image, load_lesion_mask
+from ..evaluation.metrics import SegMeter
+from ..models.sam2unet import LesionSAM2UNet, structure_loss
+from .common import build_splits, seed_all
 
 
 @dataclass
@@ -46,20 +46,6 @@ class TrainConfig:
     seed: int = 0
 
 
-def build_splits(cfg: TrainConfig) -> dict:
-    seen, unseen = split_seen_unseen(load_records(cfg.data_root))
-    splits = {
-        "train": [r for r in seen if r.split == "train"],
-        "val": [r for r in seen if r.split == "val"],
-        "test_seen": [r for r in seen if r.split == "test"],
-        "unseen": unseen,  # every split: these diseases are never trained on
-    }
-    if cfg.limit:
-        rng = random.Random(cfg.seed)
-        splits = {k: rng.sample(v, min(len(v), cfg.limit)) for k, v in splits.items()}
-    return splits
-
-
 def _as_tuple(out):
     return (out,) if isinstance(out, torch.Tensor) else tuple(out)
 
@@ -78,7 +64,9 @@ def _load_trainable(model: torch.nn.Module, state: dict) -> None:
 
 
 @torch.no_grad()
-def predict_mask(model, img: Image.Image, img_size: int, device: str, out_hw=None, thresh: float = 0.5) -> np.ndarray:
+def predict_mask(
+    model, img: Image.Image, img_size: int, device: str, out_hw=None, thresh: float = 0.5
+) -> np.ndarray:
     """Binary lesion mask (uint8) at out_hw (default: the image's own size)."""
     h, w = out_hw or (img.height, img.width)
     x = preprocess(img, img_size).to(device)
@@ -102,18 +90,23 @@ def evaluate(model, records, img_size: int, device: str, full_res: bool = True):
             gt = np.array(Image.fromarray(gt).resize((img_size, img_size), Image.NEAREST))
         pred = predict_mask(model, img, img_size, device, out_hw=gt.shape)
         meter.update(pred, gt)
-        rows.append({
-            "image": r.image.name, "disease": r.disease, "plant": r.plant, "split": r.split,
-            "iou": meter.ious[-1], "dice": meter.dices[-1],
-            "true_share": meter.true_share[-1], "pred_share": meter.pred_share[-1],
-        })
+        rows.append(
+            {
+                "image": r.image.name,
+                "disease": r.disease,
+                "plant": r.plant,
+                "split": r.split,
+                "iou": meter.ious[-1],
+                "dice": meter.dices[-1],
+                "true_share": meter.true_share[-1],
+                "pred_share": meter.pred_share[-1],
+            }
+        )
     return meter.summary(), rows
 
 
 def train(cfg: TrainConfig, model: torch.nn.Module | None = None) -> torch.nn.Module:
-    random.seed(cfg.seed)
-    np.random.seed(cfg.seed)
-    torch.manual_seed(cfg.seed)
+    seed_all(cfg.seed)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     out = Path(cfg.out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -143,8 +136,11 @@ def train(cfg: TrainConfig, model: torch.nn.Module | None = None) -> torch.nn.Mo
 
     loader = DataLoader(
         LesionDataset(splits["train"], cfg.img_size, train=True),
-        batch_size=cfg.batch_size, shuffle=True, num_workers=cfg.workers,
-        pin_memory=device == "cuda", drop_last=True,
+        batch_size=cfg.batch_size,
+        shuffle=True,
+        num_workers=cfg.workers,
+        pin_memory=device == "cuda",
+        drop_last=True,
     )
 
     for epoch in range(start, cfg.epochs):
@@ -154,7 +150,9 @@ def train(cfg: TrainConfig, model: torch.nn.Module | None = None) -> torch.nn.Mo
             x = batch["image"].to(device, non_blocking=True)
             y = batch["mask"].to(device, non_blocking=True)
             opt.zero_grad(set_to_none=True)
-            with torch.autocast(device_type=device, dtype=torch.float16, enabled=scaler.is_enabled()):
+            with torch.autocast(
+                device_type=device, dtype=torch.float16, enabled=scaler.is_enabled()
+            ):
                 outs = _as_tuple(model(x))
             loss = sum(structure_loss(o.float(), y) for o in outs)
             scaler.scale(loss).backward()
@@ -167,8 +165,12 @@ def train(cfg: TrainConfig, model: torch.nn.Module | None = None) -> torch.nn.Mo
         sched.step()
 
         val, _ = evaluate(model, splits["val"], cfg.img_size, device, full_res=False)
-        rec = {"epoch": epoch + 1, "train_loss": total / max(n, 1), "minutes": (time.time() - t0) / 60,
-               **{f"val_{k}": v for k, v in val.items()}}
+        rec = {
+            "epoch": epoch + 1,
+            "train_loss": total / max(n, 1),
+            "minutes": (time.time() - t0) / 60,
+            **{f"val_{k}": v for k, v in val.items()},
+        }
         history.append(rec)
         print(json.dumps(rec))
 
@@ -176,8 +178,18 @@ def train(cfg: TrainConfig, model: torch.nn.Module | None = None) -> torch.nn.Mo
             best = val["mean_dice"]
             torch.save(_trainable_state(model), out / "best.pt")
             print(f"  new best val dice {best:.4f}")
-        torch.save({"model": _trainable_state(model), "opt": opt.state_dict(), "sched": sched.state_dict(),
-                    "scaler": scaler.state_dict(), "epoch": epoch + 1, "best": best, "history": history}, last)
+        torch.save(
+            {
+                "model": _trainable_state(model),
+                "opt": opt.state_dict(),
+                "sched": sched.state_dict(),
+                "scaler": scaler.state_dict(),
+                "epoch": epoch + 1,
+                "best": best,
+                "history": history,
+            },
+            last,
+        )
         (out / "history.json").write_text(json.dumps(history, indent=2))
     return model
 

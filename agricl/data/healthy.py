@@ -37,31 +37,70 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..plant_check import OTHER, PLANTS
+from ..diagnosis.plant_check import OTHER, PLANTS
 from .plantseg import load_records, split_seen_unseen
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 
 # First word of a fruit or vegetable folder name -> PlantSeg plant.
 FRUIT_WORDS = {
-    "apple": "apple", "banana": "banana", "basil": "basil", "bean": "bean", "beans": "bean",
-    "blueberry": "blueberry", "broccoli": "broccoli", "cabbage": "cabbage", "carrot": "carrot",
-    "cauliflower": "cauliflower", "celery": "celery", "cherry": "cherry", "coffee": "coffee", "corn": "corn",
-    "cucumber": "cucumber", "eggplant": "eggplant", "aubergine": "eggplant", "garlic": "garlic",
-    "ginger": "ginger", "grape": "grape", "lettuce": "lettuce", "peach": "peach", "plum": "plum",
-    "potato": "potato", "raspberry": "raspberry", "rice": "rice", "soybean": "soybean", "squash": "squash",
-    "strawberry": "strawberry", "tobacco": "tobacco", "tomato": "tomato", "wheat": "wheat",
-    "zucchini": "zucchini", "pepper": "bell pepper", "capsicum": "bell pepper",
-    "lemon": "citrus", "lime": "citrus", "limes": "citrus", "orange": "citrus", "mandarine": "citrus",
-    "mandarin": "citrus", "clementine": "citrus", "grapefruit": "citrus", "tangelo": "citrus",
+    "apple": "apple",
+    "banana": "banana",
+    "basil": "basil",
+    "bean": "bean",
+    "beans": "bean",
+    "blueberry": "blueberry",
+    "broccoli": "broccoli",
+    "cabbage": "cabbage",
+    "carrot": "carrot",
+    "cauliflower": "cauliflower",
+    "celery": "celery",
+    "cherry": "cherry",
+    "coffee": "coffee",
+    "corn": "corn",
+    "cucumber": "cucumber",
+    "eggplant": "eggplant",
+    "aubergine": "eggplant",
+    "garlic": "garlic",
+    "ginger": "ginger",
+    "grape": "grape",
+    "lettuce": "lettuce",
+    "peach": "peach",
+    "plum": "plum",
+    "potato": "potato",
+    "raspberry": "raspberry",
+    "rice": "rice",
+    "soybean": "soybean",
+    "squash": "squash",
+    "strawberry": "strawberry",
+    "tobacco": "tobacco",
+    "tomato": "tomato",
+    "wheat": "wheat",
+    "zucchini": "zucchini",
+    "pepper": "bell pepper",
+    "capsicum": "bell pepper",
+    "lemon": "citrus",
+    "lime": "citrus",
+    "limes": "citrus",
+    "orange": "citrus",
+    "mandarine": "citrus",
+    "mandarin": "citrus",
+    "clementine": "citrus",
+    "grapefruit": "citrus",
+    "tangelo": "citrus",
     "pomelo": "citrus",
 }
 # Names whose first word would give the wrong plant; these folders are left out.
 SKIP_NAMES = ("potato sweet", "sweet potato", "pepper chili", "chili pepper", "pepino", "kumquat")
 SPLIT_SHARES = (0.8, 0.1)  # train, val; the rest is test (sources without their own split)
 # Multiple Plant Diseases: plants used (folder plant name -> PlantSeg plant).
-MPD_PLANTS = {"cabbage": "cabbage", "cauliflower": "cauliflower", "cucumber": "cucumber", "rice": "rice",
-              "wheat": "wheat"}
+MPD_PLANTS = {
+    "cabbage": "cabbage",
+    "cauliflower": "cauliflower",
+    "cucumber": "cucumber",
+    "rice": "rice",
+    "wheat": "wheat",
+}
 MPD_HEALTHY = {"healthy", "healthy leaf", "fresh leaf"}  # class names meaning a healthy leaf
 
 
@@ -75,7 +114,8 @@ class Item:
 
 
 def fruit_plant(folder: str) -> str | None:
-    """Folder name ("Apple Red 1", "fresh_capsicum", "Lime_Good") -> plant, OTHER, or None to skip."""
+    """Folder name ("Apple Red 1", "fresh_capsicum", "Lime_Good") -> plant, OTHER, or None to
+    skip."""
     n = folder.lower().replace("_", " ").strip()
     n = re.sub(r"^fresh\s+", "", n)
     n = re.sub(r"\s+good$", "", n)
@@ -95,15 +135,19 @@ def images_in(folder: Path) -> list[Path]:
     # os.scandir knows file vs folder from the directory listing itself, so no extra disk call per
     # photo: much faster on Kaggle's network-mounted inputs (Fruits-360 alone has 369,000 files).
     with os.scandir(folder) as entries:
-        return sorted(Path(e.path) for e in entries
-                      if e.is_file() and os.path.splitext(e.name)[1].lower() in IMAGE_EXTS)
+        return sorted(
+            Path(e.path)
+            for e in entries
+            if e.is_file() and os.path.splitext(e.name)[1].lower() in IMAGE_EXTS
+        )
 
 
 # ------------------------------------------------------------------ sources
 def plantseg_items(root: str | Path) -> list[Item]:
     seen, unseen = split_seen_unseen(load_records(root))
-    return ([Item(r.image, r.plant.lower(), False, "plantseg", r.split) for r in seen]
-            + [Item(r.image, r.plant.lower(), False, "plantseg", "unseen") for r in unseen])
+    return [Item(r.image, r.plant.lower(), False, "plantseg", r.split) for r in seen] + [
+        Item(r.image, r.plant.lower(), False, "plantseg", "unseen") for r in unseen
+    ]
 
 
 def plantwild_items(root: str | Path) -> list[Item]:
@@ -125,11 +169,18 @@ def plantwild_items(root: str | Path) -> list[Item]:
 
 
 def fruits360_items(root: str | Path) -> list[Item]:
-    """Training -> train/val by file-name hash; Test -> test. Uses the 100x100 copy if there are several."""
+    """Training -> train/val by file-name hash; Test -> test. Uses the 100x100 copy if there are
+    several."""
     root = Path(root)
-    found = [p for pat in ("Training", "*/Training", "*/*/Training", "*/*/*/Training") for p in root.glob(pat)]
-    trees = sorted({p.parent for p in found if p.is_dir() and (p.parent / "Test").is_dir()},
-                   key=lambda p: ("100x100" not in str(p), str(p)))
+    found = [
+        p
+        for pat in ("Training", "*/Training", "*/*/Training", "*/*/*/Training")
+        for p in root.glob(pat)
+    ]
+    trees = sorted(
+        {p.parent for p in found if p.is_dir() and (p.parent / "Test").is_dir()},
+        key=lambda p: ("100x100" not in str(p), str(p)),
+    )
     if not trees:
         return []
     out = []
@@ -139,8 +190,15 @@ def fruits360_items(root: str | Path) -> list[Item]:
             if plant is None:
                 continue
             for img in images_in(folder):
-                split = "test" if split_dir == "Test" else ("train" if hash_split(f"{folder.name}/{img.name}",
-                                                                                  (0.9, 0.1)) == "train" else "val")
+                split = (
+                    "test"
+                    if split_dir == "Test"
+                    else (
+                        "train"
+                        if hash_split(f"{folder.name}/{img.name}", (0.9, 0.1)) == "train"
+                        else "val"
+                    )
+                )
                 out.append(Item(img, plant, True, "fruits360", split))
     return out
 
@@ -152,7 +210,10 @@ def fresh_items(root: str | Path) -> list[Item]:
         plant = fruit_plant(folder.name)
         if plant is None:
             continue
-        out += [Item(img, plant, True, "fresh", hash_split(f"{folder.name}/{img.name}")) for img in images_in(folder)]
+        out += [
+            Item(img, plant, True, "fresh", hash_split(f"{folder.name}/{img.name}"))
+            for img in images_in(folder)
+        ]
     return out
 
 
@@ -165,8 +226,10 @@ def fruitnet_items(root: str | Path) -> list[Item]:
         plant = fruit_plant(folder.name)
         if plant is None:
             continue
-        out += [Item(img, plant, True, "fruitnet", hash_split(f"{folder.name}/{img.name}"))
-                for img in images_in(folder)]
+        out += [
+            Item(img, plant, True, "fruitnet", hash_split(f"{folder.name}/{img.name}"))
+            for img in images_in(folder)
+        ]
     return out
 
 
@@ -179,8 +242,10 @@ def mpd_items(root: str | Path) -> list[Item]:
         if plant is None:
             continue
         healthy = cls.strip("_").replace("_", " ").strip().lower() in MPD_HEALTHY
-        out += [Item(img, plant, healthy, "mpd", hash_split(f"{folder.name}/{img.name}"))
-                for img in images_in(folder)]
+        out += [
+            Item(img, plant, healthy, "mpd", hash_split(f"{folder.name}/{img.name}"))
+            for img in images_in(folder)
+        ]
     return out
 
 
@@ -216,6 +281,8 @@ def summary(items: list[Item]) -> dict:
     """Counts per split and source, and healthy/diseased per split, for printing."""
     by = Counter((it.split, it.source) for it in items)
     health = Counter((it.split, "healthy" if it.healthy else "diseased") for it in items)
-    return {"by_source": {f"{s}/{src}": n for (s, src), n in sorted(by.items())},
-            "by_health": {f"{s}/{h}": n for (s, h), n in sorted(health.items())},
-            "plants": len({it.plant for it in items})}
+    return {
+        "by_source": {f"{s}/{src}": n for (s, src), n in sorted(by.items())},
+        "by_health": {f"{s}/{h}": n for (s, h), n in sorted(health.items())},
+        "plants": len({it.plant for it in items}),
+    }

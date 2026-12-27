@@ -44,7 +44,16 @@ class DemoPredictor:
         boxes = lesion_boxes(lesion, min_box_area(*lesion.shape))
         decision = decide(np.array([0.62, 0.25, 0.13]), DEMO_CLASSES, 0.5, sev.percent)
         return Diagnosis(
-            image=rgb, quality=check_quality(img), lesion=lesion, leaf=leaf, severity=sev, boxes=boxes,
-            decision=decision, advice=advice_for(decision.disease, sev.level), crop_box=roi_box(lesion),
-            overlay=overlay_masks(rgb, leaf, lesion, boxes), timings={"demo": time.perf_counter() - s}, demo=True,
+            image=rgb,
+            quality=check_quality(img),
+            lesion=lesion,
+            leaf=leaf,
+            severity=sev,
+            boxes=boxes,
+            decision=decision,
+            advice=advice_for(decision.disease, sev.level),
+            crop_box=roi_box(lesion),
+            overlay=overlay_masks(rgb, leaf, lesion, boxes),
+            timings={"demo": time.perf_counter() - s},
+            demo=True,
         )

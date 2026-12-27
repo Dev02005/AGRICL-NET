@@ -21,9 +21,9 @@ from typing import Callable
 
 import numpy as np
 
-from .data.pdsnets import HEALTHY, SPOT, load_image, load_label
+from ..data.pdsnets import HEALTHY, SPOT, load_image, load_label
 from .metrics import dice, iou, r2_score, rmse
-from .severity import compute_severity, severity_from_pdsnets_label, severity_level
+from ..diagnosis.severity import compute_severity, severity_from_pdsnets_label, severity_level
 
 # system(img, rgb, true_spot, true_leaf, cache) -> (lesion mask, leaf mask), both HxW
 System = Callable[..., tuple[np.ndarray, np.ndarray]]
@@ -51,9 +51,11 @@ def summarize(rows: list[dict]) -> dict:
     }
 
 
-def evaluate_pdsnets(records, systems: dict[str, System], out_csv: str | None = None,
-                     progress: int = 0) -> dict:
-    """Returns {system: {"all": summary, "by_disease": {...}, "by_split": {"dev": ..., "test": ...}}}."""
+def evaluate_pdsnets(
+    records, systems: dict[str, System], out_csv: str | None = None, progress: int = 0
+) -> dict:
+    """Returns
+    {system: {"all": summary, "by_disease": {...}, "by_split": {"dev": ..., "test": ...}}}."""
     rows = []
     for i, rec in enumerate(records):
         label = load_label(rec)
@@ -69,12 +71,20 @@ def evaluate_pdsnets(records, systems: dict[str, System], out_csv: str | None = 
         for name, system in systems.items():
             lesion, leaf = system(img, rgb, spot, leaf_true, cache)
             est = compute_severity(leaf, lesion)
-            rows.append({
-                "system": name, "image": rec.image.name, "disease": rec.disease, "split": split_of(rec.image.name),
-                "severity_true": true, "severity_est": est.percent,
-                "level_true": severity_level(true), "level_est": est.level,
-                "lesion_dice": dice(lesion, spot), "leaf_iou": iou(leaf, leaf_true),
-            })
+            rows.append(
+                {
+                    "system": name,
+                    "image": rec.image.name,
+                    "disease": rec.disease,
+                    "split": split_of(rec.image.name),
+                    "severity_true": true,
+                    "severity_est": est.percent,
+                    "level_true": severity_level(true),
+                    "level_est": est.level,
+                    "lesion_dice": dice(lesion, spot),
+                    "leaf_iou": iou(leaf, leaf_true),
+                }
+            )
         if progress and (i + 1) % progress == 0:
             print(f"  {i + 1}/{len(records)} photos")
 
@@ -93,8 +103,11 @@ def evaluate_pdsnets(records, systems: dict[str, System], out_csv: str | None = 
         for r in rs:
             diseases[r["disease"]].append(r)
             splits[r["split"]].append(r)
-        out[name] = {"all": summarize(rs), "by_disease": {d: summarize(v) for d, v in sorted(diseases.items())},
-                     "by_split": {k: summarize(v) for k, v in sorted(splits.items())}}
+        out[name] = {
+            "all": summarize(rs),
+            "by_disease": {d: summarize(v) for d, v in sorted(diseases.items())},
+            "by_split": {k: summarize(v) for k, v in sorted(splits.items())},
+        }
     return out
 
 

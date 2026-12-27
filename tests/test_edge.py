@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from agricl.edge import MEAN, STD, EdgePredictor, lesion_from_logits, to_input
+from agricl.diagnosis.edge import MEAN, STD, EdgePredictor, lesion_from_logits, to_input
 
 CLASSES = ["a rust", "b blight", "c spot"]
 
@@ -45,8 +45,14 @@ def test_lesion_from_logits_resizes():
 
 
 def test_edge_predictor_end_to_end():
-    p = EdgePredictor(lesion_model=fake_lesion_model, classifier=fake_classifier,
-                      classes=CLASSES, temperature=1.0, threshold=0.5, lesion_size=64)
+    p = EdgePredictor(
+        lesion_model=fake_lesion_model,
+        classifier=fake_classifier,
+        classes=CLASSES,
+        temperature=1.0,
+        threshold=0.5,
+        lesion_size=64,
+    )
     d = p.diagnose(leaf_photo())
     assert d.lesion.shape == (200, 300)
     assert d.lesion[90, 90] == 1 and d.lesion[10, 10] == 0
@@ -60,8 +66,13 @@ def test_edge_predictor_end_to_end():
 
 
 def test_edge_predictor_unknown_when_flat_logits():
-    p = EdgePredictor(lesion_model=fake_lesion_model, classifier=lambda x: np.zeros((1, 3), np.float32),
-                      classes=CLASSES, threshold=0.5, lesion_size=64)
+    p = EdgePredictor(
+        lesion_model=fake_lesion_model,
+        classifier=lambda x: np.zeros((1, 3), np.float32),
+        classes=CLASSES,
+        threshold=0.5,
+        lesion_size=64,
+    )
     assert p.diagnose(leaf_photo()).decision.status == "unknown"
 
 
@@ -74,9 +85,16 @@ def test_views_of_the_classifier():
         seen.append("whole" if whole else "own")
         return np.array([[0.0, 3.0, 0.0] if whole else [2.0, 0.0, 0.0]], np.float32)
 
-    make = lambda **k: EdgePredictor(lesion_model=fake_lesion_model, classifier=classifier, classes=CLASSES, lesion_size=64, **k)
+    make = lambda **k: EdgePredictor(
+        lesion_model=fake_lesion_model, classifier=classifier, classes=CLASSES, lesion_size=64, **k
+    )
     p = {}
-    for view, runs in ((None, ["own"]), ("own", ["own"]), ("whole", ["whole"]), ("both", ["own", "whole"])):
+    for view, runs in (
+        (None, ["own"]),
+        ("own", ["own"]),
+        ("whole", ["whole"]),
+        ("both", ["own", "whole"]),
+    ):
         seen.clear()
         d = make(**({"view": view} if view else {})).diagnose(leaf_photo())
         assert seen == runs
@@ -96,7 +114,7 @@ def test_edge_predictor_needs_models():
 
 # ------------------------------------------------------------- edge_eval
 def test_latency_and_top1_with_fake_models():
-    from agricl.edge_eval import classifier_top1, latency_ms
+    from agricl.evaluation.edge_eval import classifier_top1, latency_ms
 
     calls = []
     model = lambda x: (calls.append(1), np.array([[0.0, 2.0, 1.0]], np.float32))[1]  # noqa: E731
@@ -109,7 +127,7 @@ def test_latency_and_top1_with_fake_models():
 def test_lesion_scores_with_fake_model(tmp_path):
     from types import SimpleNamespace
 
-    from agricl.edge_eval import lesion_scores
+    from agricl.evaluation.edge_eval import lesion_scores
 
     m = np.zeros((40, 40), np.uint8)
     m[:, 20:] = 3
@@ -122,7 +140,7 @@ def test_lesion_scores_with_fake_model(tmp_path):
 
 
 def test_choose_precision_keeps_fp32_when_int8_hurts():
-    from agricl.edge_eval import choose_precision
+    from agricl.evaluation.edge_eval import choose_precision
 
     rows = [  # notebook 06 benchmark
         {"model": "classifier", "precision": "fp32", "accuracy": 0.7567},
@@ -136,27 +154,50 @@ def test_choose_precision_keeps_fp32_when_int8_hurts():
 
 
 def test_rebuild_bundle_switches_old_int8_bundle(tmp_path):
-    from agricl.edge_eval import rebuild_bundle
+    from agricl.evaluation.edge_eval import rebuild_bundle
 
     bundle = tmp_path / "edge_bundle"
     bundle.mkdir()
     for name in ("classifier_fp32", "classifier_int8", "lesion_fp32", "lesion_int8"):
         (bundle / f"{name}.onnx").write_bytes(b"x")
-    (bundle / "edge_bundle.json").write_text(json.dumps({  # old bundle: INT8 for both
-        "lesion": {"onnx": "lesion_int8.onnx", "img_size": 352},
-        "classifier": {"onnx": "classifier_int8.onnx", "img_size": 224, "classes": "classes.json"}}))
+    (bundle / "edge_bundle.json").write_text(
+        json.dumps(
+            {  # old bundle: INT8 for both
+                "lesion": {"onnx": "lesion_int8.onnx", "img_size": 352},
+                "classifier": {
+                    "onnx": "classifier_int8.onnx",
+                    "img_size": 224,
+                    "classes": "classes.json",
+                },
+            }
+        )
+    )
     (tmp_path / "edge_benchmark.csv").write_text(
         "model,precision,size_mb,ms_1_thread,ms_all_threads,accuracy,metric\n"
         "classifier,fp32,16.6,7.2,4.4,0.7567,top-1\nclassifier,int8,4.6,11.3,7.4,0.63,top-1\n"
-        "lesion,fp32,44.0,132,135,0.6858,mean Dice\nlesion,int8,11.1,107,67,0.678,mean Dice\n", encoding="utf-8")
+        "lesion,fp32,44.0,132,135,0.6858,mean Dice\nlesion,int8,11.1,107,67,0.678,mean Dice\n",
+        encoding="utf-8",
+    )
 
     assert rebuild_bundle(tmp_path) == {"classifier": "fp32", "lesion": "int8"}
     cfg = json.loads((bundle / "edge_bundle.json").read_text())
-    assert cfg["classifier"] == {"onnx": "classifier_fp32.onnx", "img_size": 224, "classes": "classes.json"}
+    assert cfg["classifier"] == {
+        "onnx": "classifier_fp32.onnx",
+        "img_size": 224,
+        "classes": "classes.json",
+    }
     assert cfg["lesion"]["onnx"] == "lesion_int8.onnx"
-    assert sorted(p.name for p in bundle.glob("*.onnx")) == ["classifier_fp32.onnx", "lesion_int8.onnx"]
-    assert sorted(p.name for p in (tmp_path / "edge_unused").iterdir()) == ["classifier_int8.onnx", "lesion_fp32.onnx"]
+    assert sorted(p.name for p in bundle.glob("*.onnx")) == [
+        "classifier_fp32.onnx",
+        "lesion_int8.onnx",
+    ]
+    assert sorted(p.name for p in (tmp_path / "edge_unused").iterdir()) == [
+        "classifier_int8.onnx",
+        "lesion_fp32.onnx",
+    ]
     # running again changes nothing; a looser limit moves the INT8 classifier back
     assert rebuild_bundle(tmp_path) == {"classifier": "fp32", "lesion": "int8"}
     assert rebuild_bundle(tmp_path, max_drop=0.2)["classifier"] == "int8"
-    assert (bundle / "classifier_int8.onnx").exists() and not (bundle / "classifier_fp32.onnx").exists()
+    assert (bundle / "classifier_int8.onnx").exists() and not (
+        bundle / "classifier_fp32.onnx"
+    ).exists()
