@@ -132,8 +132,8 @@ App with the full models (more accurate, about 12 s per photo on a CPU):
 4. `.venv-app/Scripts/streamlit run app/streamlit_app.py`
 
 The bundle folder defaults to the first of `models/bundle/`,
-`models/edge_bundle/` and `deploy/edge_bundle/` that exists, and can be changed
-in the sidebar. Without any bundle the app runs in a clearly labelled demo mode.
+`models/edge_bundle/` and `deploy/edge_bundle/` that exists. The sidebar lists the
+ones that exist; for any other folder, set `AGRICL_BUNDLE` before starting the app. Without any bundle the app runs in a clearly labelled demo mode.
 Photos the app cannot identify are saved to `unknown_images/` for the next
 learning round, except with the public demo bundle (set
 `AGRICL_SAVE_UNKNOWN=1` or `0` to override). Benchmark the edge models with

@@ -160,6 +160,14 @@ def example_name(path: str) -> str:
     return f"{name} (unseen disease)" if stem in UNSEEN_EXAMPLES else name
 
 
+def bundle_choices() -> list[str]:
+    """Folders a visitor may pick. A full bundle contains program code (SAM2-UNet),
+    so the path must never be free text: only AGRICL_BUNDLE and the project's own folders."""
+    env = os.environ.get("AGRICL_BUNDLE")
+    found = ([env] if env else []) + [str(b) for b in BUNDLES if b.is_dir()]
+    return list(dict.fromkeys(found)) or [str(DEFAULT_BUNDLE)]
+
+
 def save_unknown_enabled(bundle: str) -> bool:
     """Photos are stored only on a private install: off for the public demo bundle
     unless AGRICL_SAVE_UNKNOWN=1, and off anywhere with AGRICL_SAVE_UNKNOWN=0."""
@@ -205,9 +213,10 @@ def alert(kind: str, text: str, icon: str) -> None:
 with st.sidebar:
     st.header("AgriCL-Net", icon=":material/eco:")
     st.caption("Plant disease diagnosis with severity estimation and continual learning.")
-    bundle = st.text_input(
-        "Model bundle folder", os.environ.get("AGRICL_BUNDLE", str(DEFAULT_BUNDLE))
-    )
+    choices = bundle_choices()
+    bundle = st.selectbox("Model bundle folder", choices)
+    if bundle not in choices:  # never trust a value sent by the browser
+        bundle = choices[0]
     leaf_method = st.radio(
         "Leaf segmentation",
         ["sam2", "exg"],
