@@ -2005,3 +2005,195 @@ for job in ('fair', 'main'):      # the diseases that are named worst, from the 
   `fill_box` or `fill_boxes`, the box did most of the work. Never show them without these rows.
 """),
 ])
+
+# ================================================================ 15
+write("15_small_app_models.ipynb", [
+    md("""
+# AgriCL-Net, step 15: teach the small app models again
+
+The live app runs two small networks from notebook 06. Their teachers have become better since then:
+
+| Task | Student (in the app) | New teacher |
+| --- | --- | --- |
+| Marking the diseased area | LinkNet-ResNet18 (11.5 M values) | the lesion model of notebook 10, 512 px |
+| Naming the disease | MobileNetV3-Large (4.3 M values) | Swin-B of notebook 14, job `main`, 384 px |
+
+**What is new:** diseased PlantWild photos join in (the teacher marks and names them), healthy photos with an empty
+mask, the teacher sees the same altered photo as the student, and each student is trained for two input sizes.
+
+**Rules, fixed before any test photo was scored**
+* weights after the last epoch, a running average;
+* input size, precision (FP32 or INT8) and what the disease model gets to see are chosen on **validation** photos. The
+  larger input must be at least 1 point better there, INT8 may cost at most 1 point;
+* the live models and the new ones get the same test photos, as ONNX files, with the app's own rules.
+
+`fair` and `control` of notebook 14 know the three held-out diseases and are **not** used here.
+
+**Needs:** GPU T4 x2, Internet on, and *Add Input > Notebook Output*: **notebooks 10, 11 and 14**. The PlantWild photos
+(CC BY-NC-ND 4.0) are fetched by the notebook, used for training only and not saved with the results.
+"""),
+    md("## Settings"),
+    code("""
+SIZE = 'l'
+SMOKE_TEST = True      # True: a few steps, scored on some validation photos. Set False for the real run.
+SKIP_FILES = ('*_rows.json', '*_scores.npz', 'boxes_*.json')
+"""),
+    *BASE_SETUP[:4],
+    *SAM2_SETUP,
+    md("## Check the code first\n\nAll tests of the project, before any GPU time is spent."),
+    code("""
+!pip -q install timm onnx onnxruntime pytest
+import subprocess, sys
+tests = subprocess.run([sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', 'tests'], cwd=CODE, capture_output=True, text=True,
+                       env={**os.environ, 'CUDA_VISIBLE_DEVICES': ''})
+print(tests.stdout[-6000:], tests.stderr[-1500:])
+assert tests.returncode == 0, 'some tests failed: nothing was trained'
+"""),
+    md("## Photos"),
+    code("""
+import json, time, zipfile, torch
+from agricl.data.combined import lesion_splits, load_rows
+from agricl.models.classifier import MOBILENET_V3, build_classifier
+from agricl.models.linknet import LinkNet18
+from agricl.small_eval import LookConfig, choose, live_system, photo_lists, print_report, read_rows, report, write_bundle
+from agricl.train_diseases import plantwild_classes, prepare
+from agricl.train_pdsnets import run_all
+from agricl.train_small import LESION, SmallConfig, export
+
+LESION_TEACHER = f'{DRIVE}/runs/lesion_v2_{SIZE}_512/best.pt'
+DISEASE_TEACHER = f'{DRIVE}/runs/diseases/main/final.pt'
+for path, n in ((LESION_TEACHER, 10), (DISEASE_TEACHER, 14)):
+    assert os.path.exists(path), f'attach the output of notebook {n} (Add Input > Notebook Output)'
+
+SET = f'{WORK}/data/agricl_dataset'
+if not os.path.exists(f'{SET}/dataset.csv'):
+    found = sorted(glob.glob('/kaggle/input/**/agricl_dataset.zip', recursive=True))
+    assert found, 'attach the output of notebook 11 (Add Input > Notebook Output)'
+    with zipfile.ZipFile(found[0]) as z:
+        z.extractall(SET)
+
+PW_ZIP = f'{CACHE}/plantwild.zip'
+if not os.path.exists(PW_ZIP):
+    !wget -q -O "{PW_ZIP}" "https://huggingface.co/datasets/uqtwei2/PlantWild/resolve/main/plantwild.zip"
+diseases = sorted({r['disease'] for r in load_rows(SET) if r['source'] == 'plantseg'})
+with zipfile.ZipFile(PW_ZIP) as z:
+    names = [n for n in z.namelist() if n.startswith('plantwild/images/') and not n.endswith('/')]
+    matched = plantwild_classes(sorted({n.split('/')[2] for n in names}), diseases)
+    z.extractall(f'{WORK}/data', members=[n for n in names if n.split('/')[2] in matched])
+
+LIST, HEALTHY = f'{WORK}/samples.json', f'{WORK}/healthy.json'
+info = prepare(SET, LIST, f'{WORK}/data/plantwild', cache=f'{WORK}/small')
+print({k: info[k] for k in ('photos', 'unreadable', 'parts')})
+splits = lesion_splits(SET)       # the same 500 healthy test photos as in notebook 10
+healthy = {k: [str(p) for p in splits[f'healthy_{k}']] for k in ('train', 'val', 'test')}
+json.dump(healthy, open(HEALTHY, 'w'))
+print('healthy photos:', {k: len(v) for k, v in healthy.items()})
+
+OUT = f'{DRIVE}/runs/small' + ('_smoke' if SMOKE_TEST else '')
+SOFT, ONNX = f'{WORK}/soft', f'{OUT}/onnx'
+os.makedirs(OUT, exist_ok=True)
+GPUS = max(1, torch.cuda.device_count())
+short = dict(limit=240, epochs=2, draws=640, part_epochs=1, check_every=1) if SMOKE_TEST else {}
+print('results ->', OUT)
+"""),
+    md("""
+## Step 1: the lesion teacher marks every training photo
+
+Cut-off 0.30: the one notebook 10 chose on validation photos. The average over mirrored copies is used.
+"""),
+    code("""
+t0 = time.time()
+teacher = dict(repo_dir=SAM2UNET, size=SIZE, checkpoint=CKPT, weights=LESION_TEACHER, img_size=512, threshold=0.30)
+limit = {k: v for k, v in short.items() if k == 'limit'}
+failed = run_all([SmallConfig(LIST, HEALTHY, OUT, SOFT, job='marks', teacher=teacher, shard=k, shards=GPUS, **limit) for k in range(GPUS)],
+                 GPUS, module='agricl.train_small')
+assert not failed, failed
+print(f'{(time.time() - t0) / 60:.1f} min')
+"""),
+    md("## Step 2: train the students\n\nOne process per task, each on its own GPU."),
+    code("""
+build_classifier(2, MOBILENET_V3), LinkNet18()      # fetch the ImageNet weights once, before the processes start
+full = [SmallConfig(LIST, HEALTHY, OUT, SOFT, job='disease', teacher=dict(weights=DISEASE_TEACHER)),
+        SmallConfig(LIST, HEALTHY, OUT, SOFT, **LESION)]
+from dataclasses import replace
+cfgs = [replace(c, **short) for c in full]
+t0 = time.time()
+failed = run_all(cfgs, GPUS, module='agricl.train_small')
+print(f'{(time.time() - t0) / 60:.0f} min on {GPUS} GPUs, failed: {failed}')
+assert not failed, failed
+if SMOKE_TEST:      # time for the real run, from the seconds per photo measured here
+    sec = json.load(open(f'{OUT}/marks_0.json'))['seconds_per_photo']
+    n = sum(v for k, v in info['parts'].items() if k in ('plantseg train', 'plantwild train'))
+    hours = {'marks': n / GPUS * sec / 3600}
+    for f in full:
+        h = json.load(open(f'{OUT}/{f.name}.json'))['history'][-1]
+        hours[f.job] = f.epochs * f.draws * h['seconds'] / 640 / 3600
+    print('real run, hours (disease and lesion run side by side):', {k: round(v, 2) for k, v in hours.items()})
+"""),
+    md("## Step 3: export, and choose on validation photos"),
+    code("""
+LIVE = f'{CODE}/deploy/edge_bundle'
+classes = json.load(open(f'{OUT}/classes.json'))
+models = export(OUT, {c.job: c.sizes for c in full}, LIST, ONNX)
+val, test = photo_lists(json.load(open(LIST)), healthy, short=SMOKE_TEST)
+json.dump(val, open(f'{WORK}/val.json', 'w'))
+json.dump(test, open(f'{WORK}/test.json', 'w'))
+print(len(val), 'validation photos,', len(test), 'photos to compare on')
+
+CPUS = os.cpu_count() or 2
+def look_all(photos, tag, lesion, disease, pairs, plant=''):
+    cfgs = [LookConfig(photos, OUT, lesion, disease, pairs, plant, tag, max(1, CPUS // 2), k, 2) for k in range(2)]
+    failed = run_all(cfgs, 2, module='agricl.small_eval')
+    assert not failed, failed
+    return read_rows(OUT, tag)
+
+t0 = time.time()
+rows = look_all(f'{WORK}/val.json', 'val', models['lesion'], models['disease'], [[a, b] for a in models['lesion'] for b in models['disease']])
+choice = choose(rows, classes)
+print(json.dumps(choice, indent=1), f'{(time.time() - t0) / 60:.1f} min')
+"""),
+    md("## Step 4: the live app's models and the new ones on the same photos"),
+    code("""
+if SMOKE_TEST:
+    print('SHORT TEST: a few steps, scored on some validation photos. Not a result.')
+t0 = time.time()
+live_lesion, live_disease, live = live_system(LIVE, classes)
+rows = look_all(f'{WORK}/test.json', 'test', live_lesion | {'new': models['lesion'][choice['lesion']]},
+                live_disease | {'new': models['disease'][choice['disease']]}, [['live', 'live'], ['new', 'new']], LIVE)
+new = {k: choice[k] for k in ('view', 'temperature', 'unknown_threshold')} | {'lesion': 'new', 'disease': 'new'}
+res = report(rows, {'live': live, 'new': new}, classes)
+print_report(res)
+json.dump({'choice': choice, 'result': res}, open(f'{OUT}/summary_table.json', 'w'), indent=1)
+print(f'{(time.time() - t0) / 60:.1f} min')
+"""),
+    md("## Size and speed, and the files for the app"),
+    code("""
+from agricl.data.plantseg import open_photo
+from agricl.edge import EdgePredictor, OnnxModel, to_input
+from agricl.edge_eval import file_mb, latency_ms
+
+photo = open_photo(test[0]['image'])
+speed = []
+for name, (file, size, *_) in {'live lesion': live_lesion['live'], 'live disease': live_disease['live'],
+                               **{f'lesion {k}': v for k, v in models['lesion'].items()}, **{f'disease {k}': v for k, v in models['disease'].items()}}.items():
+    x = to_input(photo, size)
+    speed.append({'model': name, 'mb': round(file_mb(file), 1), 'ms_1_thread': round(latency_ms(OnnxModel(file, 1), x), 1),
+                  'ms_all_threads': round(latency_ms(OnnxModel(file), x), 1)})
+    print(speed[-1])
+json.dump(speed, open(f'{OUT}/speed.json', 'w'), indent=1)
+
+bundle = write_bundle(f'{OUT}/edge_bundle', LIVE, choice, models, classes)
+d = EdgePredictor(bundle).diagnose(photo)
+print('the new files work in the app code:', d.decision.status, d.decision.disease, '| true:', test[0]['disease'])
+shutil.make_archive(f'{DRIVE}/agricl_edge_bundle_v2', 'zip', bundle)
+print('zip', os.path.getsize(f'{DRIVE}/agricl_edge_bundle_v2.zip') // 2**20, 'MB')
+"""),
+    md("""
+## How to read it
+* `live` is what the app does today, `new` is the replacement. Only the same row of both may be compared.
+* `true` gets help from the answer. The 71.5% in our documents is this row. What users get is `own` for the live app.
+* **What the app would answer** is the row that counts for users: it includes the plant check, the health check and the
+  unknown-disease check. For `held_out` any disease name is wrong. For `healthy` the right answer is *healthy*.
+* If the new models are not better here, the live app keeps its old ones.
+"""),
+])
