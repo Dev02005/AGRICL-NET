@@ -74,6 +74,12 @@ def test_photo_and_both_masks_are_cut_and_turned_together(world):
     cfg = config(root, "lesion", full=64, zoom_p=1.0)
     marks(config(root, "marks"), Dark())
     kept, _ = lesion_photos(cfg)
+    for s in kept:  # photo and marks are drawn from the mask itself: JPEG would blur the edges of such small photos
+        if s["source"] == "plantseg":
+            m = Image.open(s["mask"])
+            s["image"] = str(root / (s["name"] + ".png"))
+            m.convert("RGB").save(s["image"])
+            m.resize((48, 48), Image.BILINEAR).save(soft_path(cfg, s))
     ds = LesionPhotos(kept, cfg)
     ds.jitter = lambda im: im
     torch.manual_seed(0)
@@ -81,13 +87,13 @@ def test_photo_and_both_masks_are_cut_and_turned_together(world):
     for i, s in enumerate(kept):
         x, y, t, known = ds[i]
         assert x.shape == (3, 64, 64) and y.shape == t.shape == (1, 64, 64) and known == (s["source"] != "plantwild")
-        seen = Dark()(x[None])[0] > 0
+        seen = x[:1] * STD[0] + MEAN[0] > 0.5
         if s["source"] == "plantseg":
             found.append(dice(seen.numpy(), y.numpy()))
             soft.append(dice(t.numpy() > 0.5, y.numpy()))
         if s["source"] == "healthy":
             assert not y.any() and not t.any()
-    assert np.mean(found) > 0.85 and np.mean(soft) > 0.85
+    assert np.mean(found) > 0.95 and np.mean(soft) > 0.95
 
 
 def test_losses_reward_the_right_answer():

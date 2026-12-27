@@ -25,7 +25,10 @@ def logits_for(plant: str, healthy: bool, strength: float = 8.0) -> np.ndarray:
 
 # ------------------------------------------------------------ plant names
 def test_plants_match_plantseg():
-    with open(ROOT / "data" / "plantseg_classes.csv", encoding="utf-8") as f:
+    table = ROOT / "data" / "plantseg_classes.csv"
+    if not table.exists():
+        pytest.skip("data/ is not in the repository")
+    with open(table, encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
     assert {r["plant"].lower() for r in rows} == set(PLANTS) and len(PLANTS) == 34
     for r in rows:
