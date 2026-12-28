@@ -68,7 +68,7 @@ All in `files/new files/`:
 | `AgriCL-Net Project Presentation.pptx` | The review presentation, 25 slides with speaker notes, in the same order |
 | `Changes from Previous Version.pdf` | What changed between the version of 21 December and the version of 28 December 2026: results, models, code, documents |
 | `Differences from Base Papers.pdf` | What is different from each base paper, and how many results we beat (2), match (1) and do not beat (2) |
-| `Base Paper Comparison.pdf` | The long comparison with the three base papers, with all tables and charts |
+| `Base Paper Comparison.pdf` | The long comparison with the three base papers: what each paper is and what it is for, how we beat it or not, and all tables and charts |
 | `Application Workflow Guide.pdf` | The app step by step, with every term, model and dataset explained |
 | `Slides 8 to 12 Explained.pdf` | The algorithm slides in simple words |
 | `Architecture Diagrams/`, `Runtime Pictures/` | The diagrams as pictures; screenshots of the training and the live app |
