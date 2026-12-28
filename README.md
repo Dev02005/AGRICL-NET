@@ -50,43 +50,20 @@ MobileNetV3 names the plant (34 plants) and judges whether it is healthy.
 | Severity on PDSNets field photos with true lesions | within 7.0 points (R² 0.81) |
 | Full system on PDSNets | 35.9 points off: the lesion model marks whole regions on soybean and wheat |
 | Photos of unseen diseases below the confidence limit | 11.8% in the live app, 12.1% in the full version (weak; future work) |
-| Random web photos, first small models (`Sample Test 1.pdf`) | 13 of 20 known-disease photos exactly right, 3 more with the right disease on a related plant; healthy leaves not handled |
+| Random web photos, first small models (Sample Test 1) | 13 of 20 known-disease photos exactly right, 3 more with the right disease on a related plant; healthy leaves not handled |
 | Plant and health check, 5,251 held-back photos | plant right 85.3%, healthy or diseased right 95.0% |
-| 90 internet photos (`Sample Test 4`) | healthy or diseased judged right 78 of 90; 29 of 46 healthy photos shown as healthy; 33 of 44 diseases named right, 3 wrong names (repeated with the current models; the PDF shows the earlier ones: 34 right, 6 wrong) |
+| 90 internet photos (Sample Test 4) | healthy or diseased judged right 78 of 90; 29 of 46 healthy photos shown as healthy; 33 of 44 diseases named right, 3 wrong names (repeated with the current models; the earlier ones had 34 right, 6 wrong) |
 | Edge bundle | 77 MB with the plant check, about 0.3 s per photo on a CPU (full models: 908 MB, about 12 s) |
 
 Project status: about 98% complete. All code is written and tested (182 unit
 tests), notebooks 01 to 15 are trained and evaluated, and the app is live.
 
-## Documents
+## Pictures
 
-All in `files/new files/`:
-
-| File | What it is |
-| --- | --- |
-| `Project Documentation.docx`, `.pdf` | The documentation in the faculty's required order: title page, introduction, system architecture, modules, algorithms, architecture diagrams and DFDs, implementation, input and expected output, conclusion, references |
-| `AgriCL-Net Project Presentation.pptx` | The review presentation, 25 slides with speaker notes, in the same order |
-| `Changes from Previous Version.pdf` | What changed between the version of 21 December and the version of 28 December 2026: results, models, code, documents |
-| `Differences from Base Papers.pdf` | What is different from each base paper, and how many results we beat (2), match (1) and do not beat (2) |
-| `Base Paper Comparison.pdf` | The long comparison with the three base papers: what each paper is and what it is for, how we beat it or not, and all tables and charts |
-| `Application Workflow Guide.pdf` | The app step by step, with every term, model and dataset explained |
-| `Slides 8 to 12 Explained.pdf` | The algorithm slides in simple words |
-| `Architecture Diagrams/`, `Runtime Pictures/` | The diagrams as pictures; screenshots of the training and the live app |
-| `Submission Document.docx` | The project report for submission, with the title page; short and plain |
-| `Detailed Document.docx` | The full report with every detail, plus "How the Project Was Built": training settings, how results were measured, problems and fixes, deployment, testing, how to run |
-| `AgriCL-Net Explained Simply.docx` | How the project works, the technologies and the changes from the old plan, in very simple words |
-| `AgriCL-Net presentation.pptx` | The presentation, 12 slides with speaker notes |
-| `Sample Test 1.pdf` | The live app tested with 25 random leaf photos from the internet: each photo, the disease it shows and what the app answered |
-| `Sample Test 2 - Healthy Photos.pdf` | Healthy photos on the app before the plant check: all were given a disease name or Unknown |
-| `Sample Test 3 - Plant and Health Check.pdf` | The plant and health check: held-back accuracy and 15 real photos before and after |
-| `Sample Test 4 - Healthy and Diseased Photos.pdf` | 90 real photos (46 healthy, 44 diseased) before and after, with accuracy and the fix now in the app |
-| `Dataset Options for More Plants.pdf` | Datasets that could add more plants, with sizes and training times |
-| `Practical Plan - Any Plant.pdf` | How the app can give a useful answer for any plant, in four layers |
-| `Further Work.docx` | Limitations found in testing, how to overcome each one, and the recommended order of next steps |
-| `Changes.docx` | Every change from the original plan, with the reason |
-
-`files/old files/` holds the base papers, paper notes and the original
-documentation and slides.
+`files/new files/Architecture Diagrams/` holds the architecture diagrams, and
+`files/new files/Runtime Pictures/` holds screenshots of the training and the
+live app. The reports, presentations and test documents are not in this
+repository.
 
 ## Repository layout
 
